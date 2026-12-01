@@ -54,9 +54,11 @@ function resolve(args) {
         return contains(globalRect(screen.visibleFrame, mainH), x, y)
             ? directory('desktop', $.NSHomeDirectory().js + '/Desktop') : share
     }
-    if (top.kCGWindowOwnerName !== 'Finder') return share
+    const ownerApp = top.kCGWindowOwnerPID ? $.NSRunningApplication.runningApplicationWithProcessIdentifier(top.kCGWindowOwnerPID) : null
+    const bundleId = ownerApp && ownerApp.bundleIdentifier ? ownerApp.bundleIdentifier.js : ''
+    if (bundleId !== 'com.apple.finder') return share
     try {
-        const finder = Application('Finder').windows()
+        const finder = Application('com.apple.finder').windows()
         const b = top.kCGWindowBounds
         const matched = finder.find(w => w.id() === top.kCGWindowNumber) || finder.find(w => {
             const r = w.bounds()

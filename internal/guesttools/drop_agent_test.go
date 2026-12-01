@@ -18,6 +18,9 @@ func TestToolsDiskImageIncludesDropResolveJS(t *testing.T) {
 		t.Fatal("guest agent contains a carriage return")
 	}
 	resolver := strings.ReplaceAll(guestDropResolveJS, "\r\n", "\n")
+	if !strings.Contains(resolver, "com.apple.finder") || strings.Contains(resolver, "'Finder'") {
+		t.Fatal("drop resolver must identify Finder by bundle ID")
+	}
 	if strings.Contains(resolver, "\r") {
 		t.Fatal("drop resolver contains a carriage return")
 	}
