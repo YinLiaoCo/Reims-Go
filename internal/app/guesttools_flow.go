@@ -106,6 +106,9 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		} else {
 			srv = guesttools.NewServer(nil)
 		}
+		srv.SetHostDropHandler(func(vmKey, vmName string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
+			return a.handleHostDrop(vmName, req)
+		})
 		srv.SetHostTextHandler(func(vmKey, vmName, text string) {
 			a.mu.Lock()
 			mgr := a.pluginMgr
@@ -176,6 +179,28 @@ func (a *App) inputBridgeEnv(name, vmDir string, epoch uint64) []string {
 	return []string{
 		fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
 		"REIMS_GO_INPUT_TOKEN=" + cfg.Token,
+	}
+}
+
+func (a *App) dropBridgeEnv(name, vmDir string, epoch uint64) []string {
+	if vmDir == "" {
+		return nil
+	}
+	srv, port, err := a.ensureGuestToolsBridge()
+	if err != nil || port <= 0 {
+		return nil
+	}
+	cfg, err := a.loadAndRegisterGuestTools(srv, port, vmDir, name, epoch)
+	if err != nil || cfg.Token == "" {
+		return nil
+	}
+	token := srv.HostDropToken(cfg.DriverID, name)
+	if token == "" {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("REIMS_GO_DROP_URL=http://127.0.0.1:%d/v1/host-drop", port),
+		"REIMS_GO_DROP_TOKEN=" + token,
 	}
 }
 

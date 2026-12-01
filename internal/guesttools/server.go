@@ -211,6 +211,7 @@ type pendingClipOverride struct {
 type registeredVM struct {
 	key                  string
 	name                 string
+	hostDropToken        string
 	token                string
 	sharedDir            string
 	sharedRoot           sharedRoot
@@ -263,6 +264,7 @@ type Server struct {
 	httpSrv          *http.Server
 	watchCancel      context.CancelFunc
 	clipNotify       chan struct{}
+	onHostDrop       func(vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
 	onHostText       func(vmKey, vmName, text string)
 	onStatusChange   func(vmName string)
 }
@@ -332,6 +334,7 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/v1/clipboard", s.dispatchDynamicRoute("/v1/clipboard", "clipboard"))
 	mux.HandleFunc("/v1/text-input", s.handleTextInput)
 	mux.HandleFunc("/v1/text-input/ack", s.handleTextInputAck)
+	mux.HandleFunc("/v1/host-drop", s.handleHostDrop)
 	mux.HandleFunc("/v1/host-text", s.handleHostText)
 	mux.HandleFunc("/v1/files", s.handleListFiles)
 	mux.HandleFunc("/v1/file", s.handleFile)
@@ -467,7 +470,10 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 		}
 	}
 	if cur == nil {
+		var secret [32]byte
+		rand.Read(secret[:])
 		cur = &registeredVM{
+			hostDropToken: hex.EncodeToString(secret[:]),
 			key:        key,
 			name:       cfg.VMName,
 			textActive: make(map[string]*pendingTextInput),

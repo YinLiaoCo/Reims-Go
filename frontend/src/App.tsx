@@ -340,6 +340,14 @@ export const App: React.FC = () => {
 
   useEffect(() => () => { disposeActiveThemeAndLocaleFonts() }, [])
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const pushToast = toasts.push
+  useEffect(() => events.onHostDrop(({ delivered }) => {
+    if (delivered.length === 0) return
+    const title = delivered.length === 1
+      ? t(locale, 'toastFileDelivered', { name: delivered[0] })
+      : t(locale, 'toastFilesDelivered', { n: delivered.length })
+    pushToast({ kind: 'ok', title })
+  }), [locale, pushToast])
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
   const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
