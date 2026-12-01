@@ -2680,6 +2680,7 @@ export namespace reims {
 	    extra_args?: string;
 	    runtime_commit: string;
 	    vendor_qemu_commit?: string;
+	    suspend_compat_id?: string;
 	    created_at: string;
 	    vmstate_size: number;
 	
@@ -2705,6 +2706,7 @@ export namespace reims {
 	        this.extra_args = source["extra_args"];
 	        this.runtime_commit = source["runtime_commit"];
 	        this.vendor_qemu_commit = source["vendor_qemu_commit"];
+	        this.suspend_compat_id = source["suspend_compat_id"];
 	        this.created_at = source["created_at"];
 	        this.vmstate_size = source["vmstate_size"];
 	    }
@@ -2873,6 +2875,7 @@ export namespace runtime {
 	    raw_bytes: number;
 	    sha256: Record<string, string>;
 	    vendor_qemu_commit?: string;
+	    suspend_compat_id?: string;
 	    util_commit?: string;
 	    metal2vulkan_commit?: string;
 	    patches?: Patch[];
@@ -2905,6 +2908,7 @@ export namespace runtime {
 	        this.raw_bytes = source["raw_bytes"];
 	        this.sha256 = source["sha256"];
 	        this.vendor_qemu_commit = source["vendor_qemu_commit"];
+	        this.suspend_compat_id = source["suspend_compat_id"];
 	        this.util_commit = source["util_commit"];
 	        this.metal2vulkan_commit = source["metal2vulkan_commit"];
 	        this.patches = this.convertValues(source["patches"], Patch);
