@@ -14,12 +14,19 @@ import (
 )
 
 func TestToolsDiskImageIncludesDropResolveJS(t *testing.T) {
+	if bytes.Contains(GuestAgentScript(), []byte("\r")) {
+		t.Fatal("guest agent contains a carriage return")
+	}
+	resolver := strings.ReplaceAll(guestDropResolveJS, "\r\n", "\n")
+	if strings.Contains(resolver, "\r") {
+		t.Fatal("drop resolver contains a carriage return")
+	}
 	path := filepath.Join(t.TempDir(), "tools.img")
 	if err := BuildToolsDiskImage(path, VMConfig{VMName: "mac"}); err != nil {
 		t.Fatal(err)
 	}
 	image, err := os.ReadFile(path)
-	if err != nil || !bytes.Contains(image, []byte(guestDropResolveJS)) {
+	if err != nil || !bytes.Contains(image, []byte(resolver)) {
 		t.Fatalf("missing resolver in image: %v", err)
 	}
 	install := string(GuestInstallScript())

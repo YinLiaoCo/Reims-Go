@@ -40,6 +40,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
 		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
+	dropResolveJS := strings.ReplaceAll(guestDropResolveJS, "\r\n", "\n")
 	installBytes := GuestInstallScript()
 	uninstallBytes := GuestUninstallScript()
 	pmsetBytes := GuestPmsetScript()
@@ -54,8 +55,8 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 		{
 			Name: "drop-resolve.js",
 			Mode: 0o100755,
-			Size: int64(len(guestDropResolveJS)),
-			Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(guestDropResolveJS)), nil },
+			Size: int64(len(dropResolveJS)),
+			Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(dropResolveJS)), nil },
 		},
 		{
 			Name: "guest-tools.sh",
@@ -629,7 +630,7 @@ sync_clipboard() {
     esac
 }
 
-` + guestFileSync + guestDropAgent + `
+` + strings.ReplaceAll(guestFileSync+guestDropAgent, "\r\n", "\n") + `
 
 text_input_loop() {
     hdr="$TMP_DIR/txt_hdr"

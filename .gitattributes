@@ -1,3 +1,5 @@
 *.patch -text
 *.diff -text
 internal/guesttools/file_sync.sh text eol=lf
+internal/guesttools/drop_agent.sh text eol=lf
+internal/guesttools/drop_resolve.js text eol=lf
