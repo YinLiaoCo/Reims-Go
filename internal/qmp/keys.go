@@ -3,6 +3,7 @@ package qmp
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -204,6 +205,71 @@ func SendPasteShortcut(ctx context.Context, vmDir string) error {
 	}
 	defer q.Close()
 	return PressCombo(ctx, q, 25*time.Millisecond, "v", "meta_l")
+}
+
+func absEvent(axis string, value int) map[string]any {
+	return map[string]any{"type": "abs", "data": map[string]any{"axis": axis, "value": value}}
+}
+
+func btnEvent(button string, down bool) map[string]any {
+	return map[string]any{"type": "btn", "data": map[string]any{"down": down, "button": button}}
+}
+
+func clampAbsCoord(norm float64) int {
+	switch {
+	case math.IsNaN(norm), math.IsInf(norm, 0), norm <= 0:
+		return 0
+	case norm >= 1:
+		return 32767
+	default:
+		return int(math.Round(norm * 32767))
+	}
+}
+
+// ClickAndPaste clicks at normalized absolute coordinates and presses Command+V.
+func ClickAndPaste(ctx context.Context, q Executor, normX, normY float64, clickHold, focusWait, keyHold time.Duration) error {
+	send := func(events ...map[string]any) error {
+		return q.Execute("input-send-event", map[string]any{"events": events})
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := send(absEvent("x", clampAbsCoord(normX)), absEvent("y", clampAbsCoord(normY))); err != nil {
+		return err
+	}
+	sleep(ctx, 15*time.Millisecond)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := send(btnEvent("left", true)); err != nil {
+		return err
+	}
+	btnDown := true
+	defer func() {
+		if btnDown {
+			_ = send(btnEvent("left", false))
+		}
+	}()
+	sleep(ctx, clickHold)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := send(btnEvent("left", false)); err != nil {
+		return err
+	}
+	btnDown = false
+	sleep(ctx, focusWait)
+	return PressCombo(ctx, q, keyHold, "v", "meta_l")
+}
+
+// SendAbsoluteClickAndPaste clicks and pastes through the VM's QMP socket.
+func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64) error {
+	q, err := Dial(ctx, "unix", SocketPath(vmDir))
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+	return ClickAndPaste(ctx, q, normX, normY, 25*time.Millisecond, 120*time.Millisecond, 25*time.Millisecond)
 }
 
 // TypeIntoVM types text into a running VM through its QMP socket and returns

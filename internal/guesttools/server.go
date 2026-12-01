@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"golang.org/x/net/webdav"
 )
 
 const (
@@ -230,6 +231,8 @@ type registeredVM struct {
 	agentVersion         int
 	lastSeen             time.Time
 
+	dropShares     *dropShareStore
+	dropDAVHandler *webdav.Handler
 	dropQueue    []*DropEvent
 	dropActive   map[string]*DropEvent
 	dropNotify   chan struct{}
@@ -270,6 +273,8 @@ type Server struct {
 	httpSrv          *http.Server
 	watchCancel      context.CancelFunc
 	clipNotify       chan struct{}
+	dropPasteSettle  time.Duration
+	onDropPaste      func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64) error
 	onDropAck        func(vmKey, vmName string, ack DropEventAck)
 	onHostDrop       func(vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
 	onHostText       func(vmKey, vmName, text string)
@@ -343,6 +348,9 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/v1/text-input/ack", s.handleTextInputAck)
 	mux.HandleFunc("/v1/drop-events", s.handleDropEvents)
 	mux.HandleFunc("/v1/drop-events/ack", s.handleDropEventsAck)
+	mux.HandleFunc("/v1/drop-events/paste", s.handleDropEventsPaste)
+	mux.HandleFunc("/v1/drop-file", s.handleDropFile)
+	mux.HandleFunc("/dav-drop/", s.handleDropWebDAV)
 	mux.HandleFunc("/v1/host-drop", s.handleHostDrop)
 	mux.HandleFunc("/v1/host-text", s.handleHostText)
 	mux.HandleFunc("/v1/files", s.handleListFiles)
@@ -485,10 +493,16 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			hostDropToken: hex.EncodeToString(secret[:]),
 			key:        key,
 			name:       cfg.VMName,
+			dropShares: newDropShareStore(),
 			dropActive: make(map[string]*DropEvent),
 			dropNotify: make(chan struct{}),
 			textActive: make(map[string]*pendingTextInput),
 			textNotify: make(chan struct{}),
+		}
+		cur.dropDAVHandler = &webdav.Handler{
+			Prefix:     "/dav-drop/" + cur.name,
+			FileSystem: &dropWebDAVFS{store: cur.dropShares},
+			LockSystem: webdav.NewMemLS(),
 		}
 		s.vms[key] = cur
 	}
@@ -540,6 +554,9 @@ func (s *Server) UnregisterVM(vmKey string) {
 	s.folderAccessMu.Lock()
 	defer s.folderAccessMu.Unlock()
 	s.mu.Lock()
+	if vm := s.vms[key]; vm != nil && vm.dropShares != nil {
+		vm.dropShares.clear()
+	}
 	delete(s.vms, key)
 	delete(s.davCache, key)
 	for davKey := range s.davCache {
@@ -781,6 +798,8 @@ func (s *Server) authenticate(r *http.Request) *registeredVM {
 				key:                  vm.key,
 				name:                 vm.name,
 				token:                vm.token,
+				dropShares:           vm.dropShares,
+				dropDAVHandler:       vm.dropDAVHandler,
 				sharedDir:            vm.sharedDir,
 				sharedRoot:           vm.sharedRoot,
 				preventSleep:         vm.preventSleep,
@@ -825,7 +844,7 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier", "drop-events"}
+	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier", "drop-events", "drop-webdav", "drop-paste"}
 	if policy := s.EffectiveClipboardPolicy(vm.key); policy.Enabled {
 		caps = append([]string{"clipboard-text", "clipboard-longpoll"}, caps...)
 		if policy.SyncImages {
@@ -857,6 +876,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"vm":                     vm.name,
 		"keymap_carrier_enabled": vm.keymapCarrierEnabled,
 		"prevent_sleep":          vm.preventSleep,
+		"webdav_drop_path":       "/dav-drop/" + vm.name + "/",
 		"webdav_path":            "/dav/" + vm.name + "/",
 		"shared_drives":          enabledDriveLetters(vm),
 		"shared_folders_count":   len(vm.resolvedFolders),

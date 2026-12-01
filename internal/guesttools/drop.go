@@ -2,6 +2,7 @@ package guesttools
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const MaxHostDropBodyBytes = 256 << 10
@@ -25,6 +27,7 @@ type HostDropRequest struct {
 	NormY        float64  `json:"norm_y"`
 	InImage      bool     `json:"in_image"`
 	Paths        []string `json:"paths"`
+	Text         string   `json:"text,omitempty"`
 }
 
 type HostDropResult struct {
@@ -89,7 +92,8 @@ func (s *Server) handleHostDrop(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.DisplayIndex < 0 ||
 		math.IsNaN(req.NormX) || math.IsInf(req.NormX, 0) || math.IsNaN(req.NormY) || math.IsInf(req.NormY, 0) ||
-		len(req.Paths) == 0 || len(req.Paths) > MaxHostDropPaths {
+		!((len(req.Paths) > 0 && len(req.Paths) <= MaxHostDropPaths && req.Text == "") ||
+			(len(req.Paths) == 0 && req.Text != "" && len(req.Text) <= MaxTextInputBytes && utf8.Valid(body) && utf8.ValidString(req.Text))) {
 		http.Error(w, "invalid host drop", http.StatusBadRequest)
 		return
 	}
@@ -122,6 +126,9 @@ const (
 )
 
 type DropEvent struct {
+	Kind         string    `json:"kind,omitempty"`
+	Text         string    `json:"text,omitempty"`
+	WebDAVDrop   bool      `json:"webdav_drop,omitempty"`
 	DropID       string    `json:"drop_id"`
 	DisplayIndex int       `json:"display_index"`
 	NormX        float64   `json:"norm_x"`
@@ -169,7 +176,10 @@ func (s *Server) EnqueueDropEvent(vmKey string, ev DropEvent) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	vm := s.vms[normalizeVMRegistryKey(vmKey)]
-	if vm == nil || ev.DropID == "" || len(ev.Items) == 0 {
+	if ev.Kind == "" {
+		ev.Kind = "files"
+	}
+	if vm == nil || ev.DropID == "" || !((ev.Kind == "files" && len(ev.Items) > 0) || (ev.Kind == "text" && ev.Text != "")) {
 		return false
 	}
 	now := time.Now()
@@ -302,8 +312,8 @@ func (s *Server) handleDropEventsAck(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&ack) != nil || dec.Decode(new(any)) != io.EOF || ack.DropID == "" ||
-		(ack.Status != "placed" && ack.Status != "fallback_share" && ack.Status != "failed") ||
-		(ack.TargetKind != "desktop" && ack.TargetKind != "finder_window" && ack.TargetKind != "finder_folder" && ack.TargetKind != "share") {
+		!slices.Contains([]string{"placed", "pasted", "cancelled", "fallback_share", "failed"}, ack.Status) ||
+		!slices.Contains([]string{"desktop", "finder_window", "finder_folder", "photos", "window", "share", "cancelled"}, ack.TargetKind) {
 		http.Error(w, "invalid drop acknowledgement", http.StatusBadRequest)
 		return
 	}
@@ -320,4 +330,133 @@ func (s *Server) handleDropEventsAck(w http.ResponseWriter, r *http.Request) {
 		fn(vmSnap.key, vmSnap.name, ack)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) RegisterDropShare(vmKey, dropID string, entries []DropShareEntry) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	vm := s.vms[normalizeVMRegistryKey(vmKey)]
+	return vm != nil && vm.dropShares.register(dropID, entries)
+}
+
+func (s *Server) RevokeDropShare(vmKey, dropID string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if vm := s.vms[normalizeVMRegistryKey(vmKey)]; vm != nil {
+		vm.dropShares.revoke(dropID)
+	}
+}
+
+func (s *Server) SetDropPasteHandler(fn func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDropPaste = fn
+}
+
+func (s *Server) handleDropWebDAV(w http.ResponseWriter, r *http.Request) {
+	vm := s.authenticate(r)
+	if vm == nil {
+		w.Header().Set("WWW-Authenticate", `Basic realm="ReimsDrop"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	trimmed := strings.TrimPrefix(r.URL.Path, "/dav-drop/")
+	vmPart, _, _ := strings.Cut(trimmed, "/")
+	if vmPart != vm.name {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if !allowPROPFINDDepth(w, r) || !allowReadOnlyDAV(w, r) {
+		return
+	}
+	vm.dropDAVHandler.ServeHTTP(w, r)
+}
+
+func (s *Server) handleDropFile(w http.ResponseWriter, r *http.Request) {
+	vm := s.authenticate(r)
+	if vm == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q := r.URL.Query()
+	(&dropWebDAVFS{store: vm.dropShares}).serveDropFile(w, r, q.Get("drop_id"), q.Get("path"))
+}
+
+func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {
+	snap := s.authenticate(r)
+	if snap == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxDropAckBodyBytes+1))
+	if err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > MaxDropAckBodyBytes {
+		http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req struct {
+		DropID string `json:"drop_id"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.DropID == "" {
+		http.Error(w, "invalid paste request", http.StatusBadRequest)
+		return
+	}
+	s.mu.RLock()
+	vm := s.vms[snap.key]
+	s.mu.RUnlock()
+	if vm == nil {
+		http.NotFound(w, r)
+		return
+	}
+	vm.injectMu.Lock()
+	defer vm.injectMu.Unlock()
+
+	s.mu.Lock()
+	var ev *DropEvent
+	if s.vms[snap.key] == vm && vm.token == snap.token {
+		vm.pruneDropEvents(time.Now())
+		ev = vm.dropActive[req.DropID]
+	}
+	fn, settle := s.onDropPaste, s.dropPasteSettle
+	s.mu.Unlock()
+	if ev == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if fn == nil {
+		http.Error(w, "drop paste unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	if err := fn(r.Context(), snap.key, snap.name, ev.DropID, ev.DisplayIndex, ev.NormX, ev.NormY); err != nil {
+		http.Error(w, "drop paste failed", http.StatusInternalServerError)
+		return
+	}
+	if settle <= 0 {
+		settle = 280 * time.Millisecond
+	}
+	timer := time.NewTimer(settle)
+	defer timer.Stop()
+	select {
+	case <-r.Context().Done():
+	case <-timer.C:
+		w.WriteHeader(http.StatusOK)
+	}
 }

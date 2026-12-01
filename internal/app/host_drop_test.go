@@ -71,36 +71,38 @@ func TestHostDropUniqueDelivery(t *testing.T) {
 
 func TestHostDropL2QueueAndCleanup(t *testing.T) {
 	a, cfg, request := queuedDropFixture(t)
-	const path = "/v1/drop-events"
-	dir := a.vmSharedDir(cfg.VMName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	key := driver.NewVMRef(cfg.DriverID, cfg.VMName).Key()
+	src := filepath.Join(t.TempDir(), "demo.txt")
+	if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(t.TempDir(), "demo.txt")
-	original := filepath.Join(dir, "demo.txt")
-	for file, content := range map[string]string{src: "new", original: "original"} {
-		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, status := range []string{"placed", "fallback_share"} {
-		res, err := a.handleHostDrop(driver.NewVMRef(cfg.DriverID, cfg.VMName).Key(), cfg.VMName, guesttools.HostDropRequest{Paths: []string{src}})
-		if err != nil || res.Mode != "l2_queued" || len(res.Delivered) != 1 {
+	for _, status := range []string{"pasted", "placed", "cancelled", "failed"} {
+		res, err := a.handleHostDrop(key, cfg.VMName, guesttools.HostDropRequest{Paths: []string{src}})
+		if err != nil || res.Mode != "l2_webdav" || !reflect.DeepEqual(res.Delivered, []string{"demo.txt"}) {
 			t.Fatalf("drop %+v: %v", res, err)
 		}
 		var ev guesttools.DropEvent
-		if err := json.Unmarshal(request("GET", path+"?wait=0", "", 200), &ev); err != nil || ev.DropID != res.DropID || !reflect.DeepEqual(ev.Items, res.Delivered) ||
-			!reflect.DeepEqual(ev.Items, []string{"demo (1).txt"}) || !reflect.DeepEqual(ev.TargetPaths, []string{"demo.txt"}) {
+		if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &ev); err != nil ||
+			ev.DropID != res.DropID || ev.Kind != "files" || !ev.WebDAVDrop ||
+			!reflect.DeepEqual(ev.Items, res.Delivered) || !reflect.DeepEqual(ev.TargetPaths, res.Delivered) {
 			t.Fatalf("event %+v: %v", ev, err)
 		}
-		body := fmt.Sprintf(`{"drop_id":%q,"status":%q,"target_kind":"share","placed_names":["demo.txt"]}`, ev.DropID, status)
-		request("POST", path+"/ack", body, 200)
-		data, err := os.ReadFile(filepath.Join(dir, res.Delivered[0]))
-		if status == "placed" && !os.IsNotExist(err) || status == "fallback_share" && (err != nil || string(data) != "new") {
-			t.Fatalf("%s staged file: %q, %v", status, data, err)
+		requireEmptyDropDir(t, a.vmSharedDir(cfg.VMName))
+		dav := "/dav-drop/mac/" + ev.DropID + "/demo.txt"
+		file := "/v1/drop-file?drop_id=" + ev.DropID + "&path=demo.txt"
+		for _, route := range []string{dav, file} {
+			if data := request("GET", route, "", 200); string(data) != "new" {
+				t.Fatalf("%s: %q", route, data)
+			}
 		}
-		if data, err := os.ReadFile(original); err != nil || string(data) != "original" {
-			t.Fatalf("original file: %q, %v", data, err)
+		body := fmt.Sprintf(`{"drop_id":%q,"status":%q,"target_kind":"share"}`, ev.DropID, status)
+		request("POST", "/v1/drop-events/ack", body, 200)
+		if status == "pasted" {
+			if data := request("GET", dav, "", 200); string(data) != "new" {
+				t.Fatalf("after paste: %q", data)
+			}
+		} else {
+			request("GET", dav, "", 404)
 		}
 	}
 }
@@ -124,7 +126,11 @@ func queuedDropFixture(t *testing.T) (*App, guesttools.VMConfig, func(string, st
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+		if strings.HasPrefix(route, "/dav-drop/") {
+			req.SetBasicAuth(cfg.VMName, cfg.Token)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+cfg.Token)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -145,40 +151,60 @@ func TestHostDropRecursiveFolder(t *testing.T) {
 	shared := a.vmSharedDir(cfg.VMName)
 	src := filepath.Join(t.TempDir(), "MyFolder")
 	empty := filepath.Join(t.TempDir(), "empty")
-	original := filepath.Join(shared, "MyFolder", "keep")
-	for _, dir := range []string{filepath.Dir(original), filepath.Join(src, "sub"), empty} {
+	for _, dir := range []string{filepath.Join(src, "sub"), empty} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{original, filepath.Join(src, "a.txt"), filepath.Join(src, "sub", "b.txt")} {
+	for _, file := range []string{filepath.Join(src, "a.txt"), filepath.Join(src, "sub", "b.txt")} {
 		if err := os.WriteFile(file, []byte(filepath.Base(file)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	key := driver.NewVMRef(cfg.DriverID, cfg.VMName).Key()
 	res, err := a.handleHostDrop(key, cfg.VMName, guesttools.HostDropRequest{Paths: []string{src, empty}})
-	if err != nil || res.Mode != "l2_queued" || !reflect.DeepEqual(res.Delivered, []string{"MyFolder (1)"}) ||
-		!reflect.DeepEqual(res.Skipped, []string{"empty"}) {
+	want := []string{"MyFolder", "empty"}
+	if err != nil || res.Mode != "l2_webdav" || !reflect.DeepEqual(res.Delivered, want) {
 		t.Fatalf("result %+v: %v", res, err)
 	}
 	var event guesttools.DropEvent
-	want := []string{"MyFolder (1)/a.txt", "MyFolder (1)/sub/b.txt"}
-	if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &event); err != nil || !reflect.DeepEqual(event.Items, want) ||
-		!reflect.DeepEqual(event.TargetPaths, []string{"MyFolder/a.txt", "MyFolder/sub/b.txt"}) {
+	if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &event); err != nil ||
+		event.Kind != "files" || !event.WebDAVDrop || event.DropID != res.DropID ||
+		!reflect.DeepEqual(event.Items, want) || !reflect.DeepEqual(event.TargetPaths, want) {
 		t.Fatalf("event %+v: %v", event, err)
 	}
-	for _, item := range want {
-		data, err := os.ReadFile(filepath.Join(shared, item))
-		if err != nil || string(data) != filepath.Base(item) {
-			t.Fatalf("%s: %q, %v", item, data, err)
+	requireEmptyDropDir(t, shared)
+	for _, item := range []string{"MyFolder/a.txt", "MyFolder/sub/b.txt"} {
+		for _, route := range []string{
+			"/dav-drop/mac/" + res.DropID + "/" + item,
+			"/v1/drop-file?drop_id=" + res.DropID + "&path=" + item,
+		} {
+			if data := request("GET", route, "", 200); string(data) != filepath.Base(item) {
+				t.Fatalf("%s: %q", route, data)
+			}
 		}
 	}
-	a.handleHostDropAck(key, cfg.VMName, guesttools.DropEventAck{DropID: res.DropID, Status: "placed"})
-	if _, err := os.Lstat(filepath.Join(shared, "MyFolder (1)")); !os.IsNotExist(err) {
-		t.Fatalf("staged directory: %v", err)
+}
+
+func requireEmptyDropDir(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if (err != nil && !os.IsNotExist(err)) || len(entries) != 0 {
+		t.Fatalf("unexpected ReimsShare contents %v: %v", entries, err)
 	}
-	if data, err := os.ReadFile(original); err != nil || string(data) != "keep" {
-		t.Fatalf("original: %q, %v", data, err)
+}
+
+func TestHostDropText(t *testing.T) {
+	a, cfg, request := queuedDropFixture(t)
+	key := driver.NewVMRef(cfg.DriverID, cfg.VMName).Key()
+	const value = "https://example.com"
+	res, err := a.handleHostDrop(key, cfg.VMName, guesttools.HostDropRequest{Text: value})
+	if err != nil || res.Mode != "l2_text" || len(res.Delivered) != 0 {
+		t.Fatalf("result %+v: %v", res, err)
+	}
+	var ev guesttools.DropEvent
+	if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &ev); err != nil ||
+		ev.DropID != res.DropID || ev.Kind != "text" || ev.Text != value {
+		t.Fatalf("event %+v: %v", ev, err)
 	}
 }

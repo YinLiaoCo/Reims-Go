@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
+	"github.com/Nwflower/reims-go/internal/qmp"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -60,11 +62,41 @@ func validateHostDropPath(raw string) (string, error) {
 	return clean, nil
 }
 
+func uniqueDropEntryName(used map[string]struct{}, base string, isDir bool) string {
+	var ext string
+	if !isDir {
+		ext = filepath.Ext(base)
+	}
+	stem := strings.TrimSuffix(base, ext)
+	candidate := base
+	for n := 1; ; n++ {
+		if _, exists := used[candidate]; !exists {
+			used[candidate] = struct{}{}
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+	}
+}
+
 func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
 	var id [16]byte
 	rand.Read(id[:])
 	result := guesttools.HostDropResult{
-		DropID: hex.EncodeToString(id[:]), Mode: "l1_share", Delivered: []string{},
+		DropID: hex.EncodeToString(id[:]), Delivered: []string{},
+	}
+	srv := a.currentGuestToolsServer()
+	hasListener := srv != nil && srv.HasDropEventListener(vmKey)
+	event := guesttools.DropEvent{
+		DropID: result.DropID, DisplayIndex: req.DisplayIndex, NormX: req.NormX,
+		NormY: req.NormY, InImage: req.InImage,
+	}
+	if req.Text != "" {
+		result.Mode = "text_ignored"
+		event.Kind, event.Text = "text", req.Text
+		if hasListener && srv.EnqueueDropEvent(vmKey, event) {
+			result.Mode = "l2_text"
+		}
+		return result, nil
 	}
 	paths := make([]string, 0, len(req.Paths))
 	for _, raw := range req.Paths {
@@ -74,8 +106,43 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 		}
 		paths = append(paths, path)
 	}
+	if hasListener {
+		used := make(map[string]struct{})
+		var entries []guesttools.DropShareEntry
+		for _, path := range paths {
+			st, err := os.Lstat(path)
+			if err != nil {
+				return result, err
+			}
+			base := filepath.Base(path)
+			if !dropSegment(base) || dropLink(st) || (!st.IsDir() && !st.Mode().IsRegular()) {
+				result.Skipped = append(result.Skipped, base)
+				continue
+			}
+			alias := uniqueDropEntryName(used, base, st.IsDir())
+			entries = append(entries, guesttools.DropShareEntry{Name: alias, HostPath: path, IsDir: st.IsDir()})
+			result.Delivered = append(result.Delivered, alias)
+		}
+		if len(entries) > 0 {
+			if !srv.RegisterDropShare(vmKey, result.DropID, entries) {
+				result.Delivered = []string{}
+				return result, errors.New("could not register drop share")
+			}
+			event.Kind, event.WebDAVDrop = "files", true
+			event.Items, event.TargetPaths = result.Delivered, result.Delivered
+			if !srv.EnqueueDropEvent(vmKey, event) {
+				srv.RevokeDropShare(vmKey, result.DropID)
+				result.Delivered = []string{}
+				return result, errors.New("could not enqueue file drop")
+			}
+			result.Mode = "l2_webdav"
+		}
+		return result, nil
+	}
+
+	result.Mode = "l1_share"
 	var total int64
-	var dropEventItems, dropTargetPaths, items, dirs []string
+	var fileCount int
 	sharedDir := a.vmSharedDir(name)
 	for _, path := range paths {
 		st, err := os.Lstat(path)
@@ -83,12 +150,12 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			return result, err
 		}
 		base := filepath.Base(path)
-		if !dropSegment(base) || dropLink(st) || len(dropEventItems) >= MaxHostDropFolderFiles {
+		if !dropSegment(base) || dropLink(st) || fileCount >= MaxHostDropFolderFiles {
 			result.Skipped = append(result.Skipped, base)
 			continue
 		}
 		if st.IsDir() {
-			folder, nested, size, err := stageDropFolder(sharedDir, path, MaxHostDropFolderFiles-len(dropEventItems), MaxHostDropTotalBytes-total)
+			folder, nested, size, err := stageDropFolder(sharedDir, path, MaxHostDropFolderFiles-fileCount, MaxHostDropTotalBytes-total)
 			if err != nil {
 				return result, err
 			}
@@ -97,12 +164,8 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 				continue
 			}
 			total += size
-			dirs = append(dirs, folder)
 			result.Delivered = append(result.Delivered, folder)
-			dropEventItems = append(dropEventItems, nested...)
-			for _, item := range nested {
-				dropTargetPaths = append(dropTargetPaths, base+"/"+strings.TrimPrefix(item, folder+"/"))
-			}
+			fileCount += len(nested)
 			continue
 		}
 		if !st.Mode().IsRegular() {
@@ -119,43 +182,11 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			return result, err
 		}
 		total += size
-		items = append(items, delivered)
-		dropEventItems = append(dropEventItems, delivered)
-		dropTargetPaths = append(dropTargetPaths, base)
+		fileCount++
 		result.Delivered = append(result.Delivered, delivered)
 	}
-	if len(result.Delivered) > 0 {
-		if srv := a.currentGuestToolsServer(); srv != nil && srv.HasDropEventListener(vmKey) {
-			now := time.Now()
-			staged := stagedHostDrop{
-				vmKey: vmKey, vmName: name, sharedDir: a.vmSharedDir(name),
-				items: items, dirs: dirs, expiresAt: now.Add(5 * time.Minute),
-			}
-			a.mu.Lock()
-			if a.stagedDrops == nil {
-				a.stagedDrops = make(map[string]stagedHostDrop)
-			}
-			for id, record := range a.stagedDrops {
-				if !now.Before(record.expiresAt) {
-					delete(a.stagedDrops, id)
-				}
-			}
-			a.stagedDrops[result.DropID] = staged
-			a.mu.Unlock()
-			if srv.EnqueueDropEvent(vmKey, guesttools.DropEvent{
-				DropID: result.DropID, DisplayIndex: req.DisplayIndex, NormX: req.NormX,
-				NormY: req.NormY, InImage: req.InImage, Items: dropEventItems, TargetPaths: dropTargetPaths,
-			}) {
-				result.Mode = "l2_queued"
-			} else {
-				a.mu.Lock()
-				delete(a.stagedDrops, result.DropID)
-				a.mu.Unlock()
-			}
-		}
-	}
 	a.emitVMLog(name, fmt.Sprintf("Host drop %s: delivered %d, skipped %d", result.DropID, len(result.Delivered), len(result.Skipped)))
-	if a.ctx != nil && len(result.Delivered) > 0 {
+	if result.Mode == "l1_share" && a.ctx != nil && len(result.Delivered) > 0 {
 		wailsRuntime.EventsEmit(a.ctx, "reims:host-drop", map[string]any{
 			"vm": name, "drop_id": result.DropID, "delivered": result.Delivered, "skipped": result.Skipped, "mode": result.Mode,
 		})
@@ -175,14 +206,31 @@ func (a *App) currentGuestToolsServer() *guesttools.Server {
 	return a.guestTools
 }
 
+var sendDropClickAndPaste = qmp.SendAbsoluteClickAndPaste
+
+func (a *App) handleHostDropPaste(ctx context.Context, vmKey, name, dropID string, displayIndex int, normX, normY float64) error {
+	if _, running := a.currentVMPID(ctx, name); !running {
+		return fmt.Errorf("%s is not running", name)
+	}
+	d, err := a.GetVMDetail(name)
+	if err != nil {
+		return err
+	}
+	return sendDropClickAndPaste(ctx, d.Directory, normX, normY)
+}
+
 func (a *App) handleHostDropAck(vmKey, name string, ack guesttools.DropEventAck) {
+	cleanup := ack.Status == "placed" || ack.Status == "cancelled"
+	if srv := a.currentGuestToolsServer(); srv != nil && (cleanup || ack.Status == "failed") {
+		srv.RevokeDropShare(vmKey, ack.DropID)
+	}
 	a.mu.Lock()
 	staged, ok := a.stagedDrops[ack.DropID]
-	if ok && staged.vmKey == vmKey {
+	if cleanup && ok && staged.vmKey == vmKey {
 		delete(a.stagedDrops, ack.DropID)
 	}
 	a.mu.Unlock()
-	if ok && staged.vmKey == vmKey && time.Now().Before(staged.expiresAt) && ack.Status == "placed" {
+	if ok && staged.vmKey == vmKey && time.Now().Before(staged.expiresAt) && cleanup {
 		for _, dir := range staged.dirs {
 			if dropSegment(dir) {
 				if err := os.RemoveAll(filepath.Join(staged.sharedDir, dir)); err != nil {
@@ -200,7 +248,7 @@ func (a *App) handleHostDropAck(vmKey, name string, ack guesttools.DropEventAck)
 		}
 	}
 	a.emitVMLog(name, fmt.Sprintf("Host drop %s: %s (%s)", ack.DropID, ack.Status, ack.TargetKind))
-	if a.ctx != nil {
+	if ack.Status != "cancelled" && a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:host-drop-ack", map[string]any{
 			"vm": name, "drop_id": ack.DropID, "status": ack.Status, "target_kind": ack.TargetKind,
 			"target_label": ack.TargetLabel, "placed_names": ack.PlacedNames, "error": ack.Error,

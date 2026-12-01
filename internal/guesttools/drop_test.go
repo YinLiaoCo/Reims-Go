@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -69,9 +72,53 @@ func TestHostDropEndpoint(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || !reflect.DeepEqual(result, want) {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
+	s.SetHostDropHandler(func(_, _ string, req HostDropRequest) (HostDropResult, error) {
+		if req.Text != "你好" || len(req.Paths) != 0 {
+			t.Errorf("unexpected text drop %+v", req)
+		}
+		return want, nil
+	})
+	request("POST", path, host, `{"text":"你好"}`, 200)
+	request("POST", path, host, `{"paths":["demo"],"text":"你好"}`, 400)
 	if s.IsConnected(cfg.VMName, time.Minute) {
 		t.Fatal("host drop marked the guest connected")
 	}
+
+	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
+	file := filepath.Join(t.TempDir(), "demo")
+	if err := os.WriteFile(file, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !s.RegisterDropShare(key, "one", []DropShareEntry{{Name: "demo", HostPath: file}}) {
+		t.Fatal("register failed")
+	}
+	if err := os.WriteFile(file, []byte("after"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := VMConfig{VMName: "other", Token: "other-token"}
+	s.RegisterVM(other)
+	const dav = "/dav-drop/mac/one/demo"
+	const direct = "/v1/drop-file?drop_id=one&path=demo"
+	request("GET", dav, other.Token, "", 403)
+	request("GET", direct, other.Token, "", 404)
+	for _, url := range []string{dav, direct} {
+		request("GET", url, host, "", 401)
+		request("HEAD", url, cfg.Token, "", 200)
+		resp := request("GET", url, cfg.Token, "", 200)
+		if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "after" {
+			t.Fatalf("%s returned %q, err %v", url, b, err)
+		}
+	}
+	request("PUT", direct, cfg.Token, "", 405)
+	req := httptest.NewRequest("PUT", dav, nil)
+	req.SetBasicAuth("guest", cfg.Token)
+	w := httptest.NewRecorder()
+	s.handleDropWebDAV(w, req)
+	if w.Code != 403 && w.Code != 405 {
+		t.Fatalf("DAV PUT returned %d", w.Code)
+	}
+	s.RevokeDropShare(key, "one")
+	request("GET", direct, cfg.Token, "", 404)
 }
 
 func TestDropEventsQueueAndAck(t *testing.T) {
@@ -85,9 +132,12 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 		req := httptest.NewRequest(method, url, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
-		if req.URL.Path == path {
+		switch req.URL.Path {
+		case path:
 			s.handleDropEvents(w, req)
-		} else {
+		case path + "/paste":
+			s.handleDropEventsPaste(w, req)
+		case path + "/ack":
 			s.handleDropEventsAck(w, req)
 		}
 		return w
@@ -121,8 +171,28 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 	w := <-done
 	check(w, 200)
 	var got DropEvent
+	ev.Kind = "files"
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, ev) {
 		t.Fatalf("event %+v, error %v", got, err)
+	}
+	const paste = `{"drop_id":"one"}`
+	check(call("POST", path+"/paste", host, paste), 401)
+	check(call("POST", path+"/paste", "invalid", paste), 401)
+	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"missing"}`), 404)
+	check(call("POST", path+"/paste", cfg.Token, paste), 503)
+	s.dropPasteSettle = 5 * time.Millisecond
+	calls := 0
+	s.SetDropPasteHandler(func(_ context.Context, k, n, id string, display int, x, y float64) error {
+		calls++
+		if k != key || n != cfg.VMName || id != ev.DropID || display != ev.DisplayIndex || x != ev.NormX || y != ev.NormY {
+			t.Error("unexpected paste arguments")
+		}
+		return nil
+	})
+	start := time.Now()
+	check(call("POST", path+"/paste", cfg.Token, paste), 200)
+	if calls != 1 || time.Since(start) < s.dropPasteSettle {
+		t.Fatal("paste handshake returned before completion")
 	}
 	const valid = `{"drop_id":"one","status":"placed","target_kind":"desktop"}`
 	count := 0
@@ -140,6 +210,7 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		check(call("POST", path+"/ack", cfg.Token, valid), 200)
 	}
+	check(call("POST", path+"/paste", cfg.Token, paste), 404)
 	ev.CreatedAt = time.Now().Add(-2 * DropEventTTL)
 	s.EnqueueDropEvent(key, ev)
 	check(call("GET", path+"?wait=0", cfg.Token, ""), 204)
@@ -152,5 +223,22 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 	check(call("POST", path+"/ack", cfg.Token, valid), 200)
 	if count != 1 || !s.HasDropEventListener(key) {
 		t.Fatalf("callbacks %d, recent listener %v", count, s.HasDropEventListener(key))
+	}
+	for _, pair := range [][2]string{{"pasted", "window"}, {"placed", "photos"}, {"cancelled", "cancelled"}} {
+		ev := DropEvent{DropID: "one", Kind: "text", Text: "hello", WebDAVDrop: true}
+		if !s.EnqueueDropEvent(key, ev) {
+			t.Fatal("text enqueue failed")
+		}
+		w := call("GET", path+"?wait=0", cfg.Token, "")
+		check(w, 200)
+		var got DropEvent
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, ev) {
+			t.Fatalf("text event %+v, err %v", got, err)
+		}
+		body := fmt.Sprintf(`{"drop_id":"one","status":%q,"target_kind":%q}`, pair[0], pair[1])
+		check(call("POST", path+"/ack", cfg.Token, body), 200)
+	}
+	if count != 4 {
+		t.Fatalf("got %d ack callbacks", count)
 	}
 }
