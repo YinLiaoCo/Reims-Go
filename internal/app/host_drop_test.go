@@ -89,7 +89,8 @@ func TestHostDropL2QueueAndCleanup(t *testing.T) {
 			t.Fatalf("drop %+v: %v", res, err)
 		}
 		var ev guesttools.DropEvent
-		if err := json.Unmarshal(request("GET", path+"?wait=0", "", 200), &ev); err != nil || ev.DropID != res.DropID || !reflect.DeepEqual(ev.Items, res.Delivered) {
+		if err := json.Unmarshal(request("GET", path+"?wait=0", "", 200), &ev); err != nil || ev.DropID != res.DropID || !reflect.DeepEqual(ev.Items, res.Delivered) ||
+			!reflect.DeepEqual(ev.Items, []string{"demo (1).txt"}) || !reflect.DeepEqual(ev.TargetPaths, []string{"demo.txt"}) {
 			t.Fatalf("event %+v: %v", ev, err)
 		}
 		body := fmt.Sprintf(`{"drop_id":%q,"status":%q,"target_kind":"share","placed_names":["demo.txt"]}`, ev.DropID, status)
@@ -163,7 +164,8 @@ func TestHostDropRecursiveFolder(t *testing.T) {
 	}
 	var event guesttools.DropEvent
 	want := []string{"MyFolder (1)/a.txt", "MyFolder (1)/sub/b.txt"}
-	if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &event); err != nil || !reflect.DeepEqual(event.Items, want) {
+	if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &event); err != nil || !reflect.DeepEqual(event.Items, want) ||
+		!reflect.DeepEqual(event.TargetPaths, []string{"MyFolder/a.txt", "MyFolder/sub/b.txt"}) {
 		t.Fatalf("event %+v: %v", event, err)
 	}
 	for _, item := range want {

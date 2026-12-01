@@ -128,6 +128,7 @@ type DropEvent struct {
 	NormY        float64   `json:"norm_y"`
 	InImage      bool      `json:"in_image"`
 	Items        []string  `json:"items"`
+	TargetPaths  []string  `json:"target_paths,omitempty"`
 	CreatedAt    time.Time `json:"-"`
 }
 
@@ -176,6 +177,9 @@ func (s *Server) EnqueueDropEvent(vmKey string, ev DropEvent) bool {
 		ev.CreatedAt = now
 	}
 	ev.Items = slices.Clone(ev.Items)
+	if len(ev.TargetPaths) > 0 {
+		ev.TargetPaths = slices.Clone(ev.TargetPaths)
+	}
 	vm.pruneDropEvents(now)
 	if len(vm.dropQueue) >= MaxPendingDropEvents {
 		vm.dropQueue = slices.Delete(vm.dropQueue, 0, 1)

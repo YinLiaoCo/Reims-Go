@@ -74,6 +74,7 @@ func TestDropAgentPlacementAndFallback(t *testing.T) {
 
 	for _, tc := range []struct{ id, item, kind, status string }{
 		{"finder", "demo.txt", "finder_window", "placed"},
+		{"staged_rename", "photo (1).png", "finder_window", "placed"},
 		{"folder", "MyFolder/a.txt\nMyFolder/sub/b.txt", "finder_window", "placed"},
 		{"share", "demo.txt", "share", "fallback_share"},
 		{"traversal", "../escape.txt", "finder_window", "fallback_share"},
@@ -101,7 +102,7 @@ func TestDropAgentPlacementAndFallback(t *testing.T) {
 [ "$1" = -l ] && [ "$2" = JavaScript ] && [ "$3" = "./drop-resolve.js" ] || exit 1
 shift 3
 case "$1" in
-    parse-event) [ -s "$2" ] || exit 1; printf '%s\t0\t0.5\t0.5\ttrue\n%s\n' "$ID" "$ITEM" ;;
+    parse-event) [ -s "$2" ] || exit 1; printf '%s\t0\t0.5\t0.5\ttrue\n%s\n' "$ID" "$ITEM_LINES" ;;
     resolve)
         if [ "$KIND" = share ]; then printf 'share\tReimsShare\t\n'
         else printf 'finder_window\tFolder\t%s/target\n' "$PWD"; fi ;;
@@ -114,12 +115,24 @@ case "$1" in
 esac
 `)
 			ev := DropEvent{DropID: tc.id, Items: strings.Split(tc.item, "\n"), InImage: true}
+			if tc.id == "staged_rename" {
+				ev.TargetPaths = []string{"photo.png"}
+				write(filepath.Join(cfg.SharedDir, tc.item), "download")
+			}
+			var itemLines []string
+			for i, src := range ev.Items {
+				dst := src
+				if len(ev.TargetPaths) != 0 {
+					dst = ev.TargetPaths[i]
+				}
+				itemLines = append(itemLines, src+"\t"+dst)
+			}
 			if !s.EnqueueDropEvent(vmRegistryKey(cfg.DriverID, cfg.VMName), ev) {
 				t.Fatal("enqueue failed")
 			}
 			cmd := exec.Command(sh, "-s")
 			cmd.Dir = work
-			cmd.Env = append(os.Environ(), "ID="+tc.id, "ITEM="+tc.item, "KIND="+tc.kind,
+			cmd.Env = append(os.Environ(), "ID="+tc.id, "ITEM_LINES="+strings.Join(itemLines, "\n"), "KIND="+tc.kind,
 				"REIMS_TOKEN="+cfg.Token, fmt.Sprintf("REIMS_HOST_URL=http://127.0.0.1:%d", port))
 			cmd.Stdin = strings.NewReader(`set -eu
 PATH="$PWD:$PATH"
@@ -160,10 +173,17 @@ curl -fsS -m 5 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/drop-
 						}
 					}
 				} else if tc.status == "placed" {
-					if !reflect.DeepEqual(ack.PlacedNames, []string{"demo (1).txt"}) {
+					wantName := "demo (1).txt"
+					if tc.id == "staged_rename" {
+						wantName = "photo.png"
+						if _, err := os.Lstat(filepath.Join(target, tc.item)); !os.IsNotExist(err) {
+							t.Fatalf("unexpected staged name at target: %v", err)
+						}
+					}
+					if !reflect.DeepEqual(ack.PlacedNames, []string{wantName}) {
 						t.Fatalf("placed names: %q", ack.PlacedNames)
 					}
-					data, err := os.ReadFile(filepath.Join(target, "demo (1).txt"))
+					data, err := os.ReadFile(filepath.Join(target, wantName))
 					if err != nil || string(data) != "download" {
 						t.Fatalf("placed content %q: %v", data, err)
 					}

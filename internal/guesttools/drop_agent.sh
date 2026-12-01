@@ -66,18 +66,19 @@ EOF
                 dirmap="$TMP_DIR/drop_dirmap.$$"
                 (umask 077; set -C; : > "$dirmap") || return 1
                 trap 'rm -f "$dirmap"' 0
-                while IFS= read -r item <&3; do
-                    case "/$item/" in *//*|*/./*|*/../*|*'\'*) error='Invalid item name'; break ;; esac
-                    dest_dir=$target_dir base=$item mapped=
-                    case "$item" in
+                while IFS="$tab" read -r src_item dst_item <&3; do
+                    [ -n "$dst_item" ] || dst_item=$src_item
+                    case "/$src_item/$dst_item/" in *//*|*/./*|*/../*|*'\'*) error='Invalid item name'; break ;; esac
+                    dest_dir=$target_dir base=$dst_item mapped=
+                    case "$dst_item" in
                         */*)
-                            top=${item%%/*} rest=${item#*/}
+                            src_top=${src_item%%/*} top=${dst_item%%/*} rest=${dst_item#*/}
                             while IFS= read -r key && IFS= read -r value; do
-                                if [ "$key" = "$top" ]; then mapped=$value; break; fi
+                                if [ "$key" = "$src_top" ]; then mapped=$value; break; fi
                             done < "$dirmap"
                             if [ -z "$mapped" ]; then
                                 mapped=$(alloc_drop_dir "$target_dir" "$top") || { error='Cannot create folder'; break; }
-                                printf '%s\n%s\n' "$top" "$mapped" >> "$dirmap" || { error='Cannot record folder'; break; }
+                                printf '%s\n%s\n' "$src_top" "$mapped" >> "$dirmap" || { error='Cannot record folder'; break; }
                             fi
                             dest_dir="$target_dir/$mapped"
                             while :; do
@@ -97,7 +98,7 @@ EOF
                         break
                     fi
                     if ! curl -fsS --max-time 120 -H "Authorization: Bearer $REIMS_TOKEN" \
-                        -o "$part_file" "$REIMS_HOST_URL/v1/file?path=$(urlencode "$item")"; then
+                        -o "$part_file" "$REIMS_HOST_URL/v1/file?path=$(urlencode "$src_item")"; then
                         error='Download failed'
                     elif placed=$(place_drop_unique "$dest_dir" "$base" "$part_file"); then
                         placed=${mapped:-$placed}
@@ -117,8 +118,9 @@ EOF
                     else
                         status=placed
                         if [ "$mount_mode" != webdav ]; then
-                            while IFS= read -r item; do
-                                [ ! -f "$SHARE_SYNC/$item" ] || rm -f "$SHARE_SYNC/$item"
+                            while IFS= read -r line; do
+                                src_item=${line%%"$tab"*}
+                                [ ! -f "$SHARE_SYNC/$src_item" ] || rm -f "$SHARE_SYNC/$src_item"
                             done <<EOF
 ${parsed#*'
 '}

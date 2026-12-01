@@ -87,11 +87,15 @@ function run(argv) {
             throw Error('Invalid drop ID')
         const header = [event.drop_id, Number(event.display_index), Number(event.norm_x),
             Number(event.norm_y), event.in_image === true].join('\t')
-        if (!Array.isArray(event.items) || !event.items.every(n =>
-            typeof n === 'string' && !/[\\\n\r\0]/.test(n) &&
-            n.split('/').every(segment => segment && segment !== '.' && segment !== '..')))
+        const safePath = n =>
+            typeof n === 'string' && !/[\\\n\r\0\t]/.test(n) &&
+            n.split('/').every(segment => segment && segment !== '.' && segment !== '..')
+        if (!Array.isArray(event.items) || !event.items.every(safePath))
             throw Error('Invalid drop item')
-        return [header].concat(event.items).join('\n')
+        const targets = Array.isArray(event.target_paths) && event.target_paths.length === event.items.length
+            ? event.target_paths : event.items
+        if (!targets.every(safePath)) throw Error('Invalid drop target path')
+        return [header].concat(event.items.map((src, i) => src + '\t' + targets[i])).join('\n')
     }
     if (mode === 'encode-ack') {
         const [drop_id, status, target_kind, label, error, ...names] = args

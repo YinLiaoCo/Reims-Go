@@ -75,7 +75,7 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 		paths = append(paths, path)
 	}
 	var total int64
-	var dropEventItems, items, dirs []string
+	var dropEventItems, dropTargetPaths, items, dirs []string
 	sharedDir := a.vmSharedDir(name)
 	for _, path := range paths {
 		st, err := os.Lstat(path)
@@ -100,6 +100,9 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			dirs = append(dirs, folder)
 			result.Delivered = append(result.Delivered, folder)
 			dropEventItems = append(dropEventItems, nested...)
+			for _, item := range nested {
+				dropTargetPaths = append(dropTargetPaths, base+"/"+strings.TrimPrefix(item, folder+"/"))
+			}
 			continue
 		}
 		if !st.Mode().IsRegular() {
@@ -118,6 +121,7 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 		total += size
 		items = append(items, delivered)
 		dropEventItems = append(dropEventItems, delivered)
+		dropTargetPaths = append(dropTargetPaths, base)
 		result.Delivered = append(result.Delivered, delivered)
 	}
 	if len(result.Delivered) > 0 {
@@ -140,7 +144,7 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			a.mu.Unlock()
 			if srv.EnqueueDropEvent(vmKey, guesttools.DropEvent{
 				DropID: result.DropID, DisplayIndex: req.DisplayIndex, NormX: req.NormX,
-				NormY: req.NormY, InImage: req.InImage, Items: dropEventItems,
+				NormY: req.NormY, InImage: req.InImage, Items: dropEventItems, TargetPaths: dropTargetPaths,
 			}) {
 				result.Mode = "l2_queued"
 			} else {
