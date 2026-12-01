@@ -247,13 +247,18 @@ mount_authenticated_webdav() (
 
 ensure_drop_webdav_mount() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] && [ -n "$REIMS_VM" ] || return 0
-    is_reims_dav_mounted "$DROP_MOUNT" "/dav-drop/$(urlencode "$REIMS_VM")/" && return 0
+    if is_reims_dav_mounted "$DROP_MOUNT" "/dav-drop/$(urlencode "$REIMS_VM")/"; then
+        mount 2>/dev/null | awk -v mp="$DROP_MOUNT" '
+            index($0, " on " mp " (") && /[(,] *nobrowse *[,)]/ { found=1 }
+            END { exit !found }' || return 0
+        unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || return 0
+    fi
     if [ -L "$DROP_MOUNT" ] || is_drive_mounted "$DROP_MOUNT" || ! command -v mount_webdav >/dev/null 2>&1; then
         return 0
     fi
     mkdir -p "$DROP_MOUNT" 2>/dev/null || return 0
     drop_dav_url="${REIMS_HOST_URL%/}/dav-drop/$(urlencode "$REIMS_VM")/"
-    mount_authenticated_webdav -o rdonly,nobrowse -v "ReimsDrop" "$drop_dav_url" "$DROP_MOUNT" >/dev/null 2>&1 || true
+    mount_authenticated_webdav -o rdonly -v "ReimsDrop" "$drop_dav_url" "$DROP_MOUNT" >/dev/null 2>&1 || true
 }
 
 mount_drive_readonly() (
@@ -470,7 +475,7 @@ report_status() {
     curl -fsS -m "${1:-3}" -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":13,\"keymap_active\":$keymap_active}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":14,\"keymap_active\":$keymap_active}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 

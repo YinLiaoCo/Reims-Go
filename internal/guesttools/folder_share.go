@@ -15,7 +15,7 @@ import (
 
 const SharedFolderAgentVersion = 9
 const KeymapAgentVersion = 10
-const WindowDropAgentVersion = 13
+const WindowDropAgentVersion = 14
 const CurrentAgentVersion = WindowDropAgentVersion
 
 type SharedFolderConfig struct {

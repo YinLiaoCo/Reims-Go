@@ -43,13 +43,14 @@ type dropShareRecord struct {
 }
 
 type dropShareStore struct {
-	mu      sync.RWMutex
-	now     func() time.Time
-	records map[string]*dropShareRecord
+	mu        sync.RWMutex
+	now       func() time.Time
+	startedAt time.Time
+	records   map[string]*dropShareRecord
 }
 
 func newDropShareStore() *dropShareStore {
-	return &dropShareStore{now: time.Now, records: make(map[string]*dropShareRecord)}
+	return &dropShareStore{now: time.Now, startedAt: time.Now(), records: make(map[string]*dropShareRecord)}
 }
 
 func (s *dropShareStore) register(id string, entries []DropShareEntry) bool {
@@ -226,9 +227,9 @@ func (f *dropWebDAVFS) OpenFile(_ context.Context, name string, flag int, _ os.F
 		return nil, err
 	}
 	if rel == "." {
-		d := &virtualDAVDir{info: virtualFileInfo{name: "."}}
+		d := &virtualDAVDir{info: virtualFileInfo{name: ".", when: f.store.startedAt}}
 		for _, id := range f.store.activeIDs() {
-			d.entries = append(d.entries, virtualFileInfo{name: id})
+			d.entries = append(d.entries, virtualFileInfo{name: id, when: f.store.startedAt})
 		}
 		return d, nil
 	}
