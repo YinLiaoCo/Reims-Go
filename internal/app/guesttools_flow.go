@@ -106,9 +106,8 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		} else {
 			srv = guesttools.NewServer(nil)
 		}
-		srv.SetHostDropHandler(func(vmKey, vmName string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
-			return a.handleHostDrop(vmName, req)
-		})
+		srv.SetHostDropHandler(a.handleHostDrop)
+		srv.SetDropAckHandler(a.handleHostDropAck)
 		srv.SetHostTextHandler(func(vmKey, vmName, text string) {
 			a.mu.Lock()
 			mgr := a.pluginMgr

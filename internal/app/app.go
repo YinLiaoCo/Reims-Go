@@ -101,6 +101,7 @@ type App struct {
 	nextWatcherID  uint64
 
 	stopPoll              context.CancelFunc
+	stagedDrops           map[string]stagedHostDrop
 	guestTools            *guesttools.Server
 	guestToolsConfigLocks sync.Map
 	vmDeleteEpochs        map[string]uint64

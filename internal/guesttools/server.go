@@ -230,6 +230,12 @@ type registeredVM struct {
 	agentVersion         int
 	lastSeen             time.Time
 
+	dropQueue    []*DropEvent
+	dropActive   map[string]*DropEvent
+	dropNotify   chan struct{}
+	dropWaiters  int
+	lastDropPoll time.Time
+
 	injectMu     sync.Mutex
 	textSeq      uint64
 	textQueue    []*pendingTextInput
@@ -264,6 +270,7 @@ type Server struct {
 	httpSrv          *http.Server
 	watchCancel      context.CancelFunc
 	clipNotify       chan struct{}
+	onDropAck        func(vmKey, vmName string, ack DropEventAck)
 	onHostDrop       func(vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
 	onHostText       func(vmKey, vmName, text string)
 	onStatusChange   func(vmName string)
@@ -334,6 +341,8 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/v1/clipboard", s.dispatchDynamicRoute("/v1/clipboard", "clipboard"))
 	mux.HandleFunc("/v1/text-input", s.handleTextInput)
 	mux.HandleFunc("/v1/text-input/ack", s.handleTextInputAck)
+	mux.HandleFunc("/v1/drop-events", s.handleDropEvents)
+	mux.HandleFunc("/v1/drop-events/ack", s.handleDropEventsAck)
 	mux.HandleFunc("/v1/host-drop", s.handleHostDrop)
 	mux.HandleFunc("/v1/host-text", s.handleHostText)
 	mux.HandleFunc("/v1/files", s.handleListFiles)
@@ -476,6 +485,8 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			hostDropToken: hex.EncodeToString(secret[:]),
 			key:        key,
 			name:       cfg.VMName,
+			dropActive: make(map[string]*DropEvent),
+			dropNotify: make(chan struct{}),
 			textActive: make(map[string]*pendingTextInput),
 			textNotify: make(chan struct{}),
 		}
@@ -814,7 +825,7 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier"}
+	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier", "drop-events"}
 	if policy := s.EffectiveClipboardPolicy(vm.key); policy.Enabled {
 		caps = append([]string{"clipboard-text", "clipboard-longpoll"}, caps...)
 		if policy.SyncImages {

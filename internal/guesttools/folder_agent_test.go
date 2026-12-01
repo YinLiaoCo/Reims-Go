@@ -37,8 +37,8 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		}
 	}
 	agent, uninstall, install := string(GuestAgentScript()), string(GuestUninstallScript()), string(GuestInstallScript())
-	if CurrentAgentVersion != KeymapAgentVersion {
-		t.Fatalf("CurrentAgentVersion = %d, want keymap version %d", CurrentAgentVersion, KeymapAgentVersion)
+	if CurrentAgentVersion != WindowDropAgentVersion {
+		t.Fatalf("CurrentAgentVersion = %d, want window drop version %d", CurrentAgentVersion, WindowDropAgentVersion)
 	}
 	versionMarker := `"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,`
 	if !strings.Contains(agent, versionMarker) || !strings.Contains(install, "Reims Guest Tools installed") {

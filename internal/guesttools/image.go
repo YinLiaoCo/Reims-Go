@@ -24,6 +24,12 @@ const (
 //go:embed file_sync.sh
 var guestFileSync string
 
+//go:embed drop_resolve.js
+var guestDropResolveJS string
+
+//go:embed drop_agent.sh
+var guestDropAgent string
+
 // BuildToolsDiskImage creates a read-only HFS+ disk image ("REIMSTOOLS")
 // containing the per-VM Bearer token config, the POSIX guest agent script, and
 // install/uninstall/pmset helper scripts.
@@ -44,6 +50,12 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 			Mode: 0o100600,
 			Size: int64(len(confBytes)),
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(confBytes)), nil },
+		},
+		{
+			Name: "drop-resolve.js",
+			Mode: 0o100755,
+			Size: int64(len(guestDropResolveJS)),
+			Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(guestDropResolveJS)), nil },
 		},
 		{
 			Name: "guest-tools.sh",
@@ -104,6 +116,7 @@ rm -f "$INJECT_LOCK" 2>/dev/null || true
 
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
+DROP_EVENTS_PID=""
 keymap_active="false"
 keymap_applied="false"
 ` + guestKeymapCarrier + `
@@ -115,6 +128,9 @@ cleanup() {
     fi
     if [ -n "$CAFFEINATE_PID" ]; then
         kill "$CAFFEINATE_PID" 2>/dev/null || true
+    fi
+    if [ -n "${DROP_EVENTS_PID:-}" ]; then
+        kill "$DROP_EVENTS_PID" 2>/dev/null || true
     fi
     if [ -n "$TEXT_INPUT_PID" ]; then
         kill "$TEXT_INPUT_PID" 2>/dev/null || true
@@ -438,7 +454,7 @@ report_status() {
     curl -fsS -m "${1:-3}" -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":10,\"keymap_active\":$keymap_active}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":11,\"keymap_active\":$keymap_active}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 
@@ -613,7 +629,7 @@ sync_clipboard() {
     esac
 }
 
-` + guestFileSync + `
+` + guestFileSync + guestDropAgent + `
 
 text_input_loop() {
     hdr="$TMP_DIR/txt_hdr"
@@ -655,6 +671,8 @@ text_input_loop() {
 
 text_input_loop &
 TEXT_INPUT_PID=$!
+drop_events_loop &
+DROP_EVENTS_PID=$!
 
 while :; do
     if [ $((tick % 5)) -eq 0 ]; then
@@ -719,6 +737,10 @@ fi
 mkdir -p "$APP_DIR" "$HOME/Library/LaunchAgents" "$SHARE_SYNC" "$SHARE_MOUNT"
 cp "$SRC/config" "$APP_DIR/config"
 cp "$SRC/guest-tools.sh" "$APP_DIR/guest-tools.sh"
+if [ -f "$SRC/drop-resolve.js" ]; then
+    cp "$SRC/drop-resolve.js" "$APP_DIR/drop-resolve.js"
+    chmod 755 "$APP_DIR/drop-resolve.js"
+fi
 chmod 600 "$APP_DIR/config"
 chmod 755 "$APP_DIR/guest-tools.sh"
 [ -e "$HOME/Desktop/ReimsShare" ] || ln -s "$SHARE_SYNC" "$HOME/Desktop/ReimsShare" 2>/dev/null || true
