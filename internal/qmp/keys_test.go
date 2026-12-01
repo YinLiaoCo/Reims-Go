@@ -129,6 +129,7 @@ func TestClampAbsCoord(t *testing.T) {
 
 type clickRecorder struct {
 	batches [][]map[string]any
+	times   []time.Time
 	cancel  context.CancelFunc
 }
 
@@ -137,6 +138,7 @@ func (r *clickRecorder) Execute(command string, args any) error {
 		return fmt.Errorf("unexpected command %q", command)
 	}
 	events := args.(map[string]any)["events"].([]map[string]any)
+	r.times = append(r.times, time.Now())
 	r.batches = append(r.batches, events)
 	if r.cancel != nil && len(r.batches) == 2 {
 		r.cancel()
@@ -162,6 +164,20 @@ func TestClickAndPaste(t *testing.T) {
 		}
 		if !reflect.DeepEqual(r.batches, want) {
 			t.Fatalf("got %v, want %v", r.batches, want)
+		}
+	})
+	t.Run("activate then click and paste", func(t *testing.T) {
+		const gap = 20 * time.Millisecond
+		r := &clickRecorder{}
+		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, true, gap, 0, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		wantActive := append(want[:3:3], want[1:]...)
+		if !reflect.DeepEqual(r.batches, wantActive) {
+			t.Fatalf("got %v, want %v", r.batches, wantActive)
+		}
+		if elapsed := r.times[3].Sub(r.times[2]); elapsed < gap {
+			t.Fatalf("clicks spaced %v apart, want at least %v", elapsed, gap)
 		}
 	})
 	t.Run("cancel while button held", func(t *testing.T) {

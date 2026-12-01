@@ -175,16 +175,16 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, ev) {
 		t.Fatalf("event %+v, error %v", got, err)
 	}
-	const paste = `{"drop_id":"one"}`
+	const paste = `{"drop_id":"one","activate_click":true}`
 	check(call("POST", path+"/paste", host, paste), 401)
 	check(call("POST", path+"/paste", "invalid", paste), 401)
 	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"missing"}`), 404)
 	check(call("POST", path+"/paste", cfg.Token, paste), 503)
 	s.dropPasteSettle = 5 * time.Millisecond
 	calls := 0
-	s.SetDropPasteHandler(func(_ context.Context, k, n, id string, display int, x, y float64) error {
+	s.SetDropPasteHandler(func(_ context.Context, k, n, id string, display int, x, y float64, activateClick bool) error {
 		calls++
-		if k != key || n != cfg.VMName || id != ev.DropID || display != ev.DisplayIndex || x != ev.NormX || y != ev.NormY {
+		if k != key || n != cfg.VMName || id != ev.DropID || display != ev.DisplayIndex || x != ev.NormX || y != ev.NormY || !activateClick {
 			t.Error("unexpected paste arguments")
 		}
 		return nil

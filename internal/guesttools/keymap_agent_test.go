@@ -22,7 +22,7 @@ func TestGuestAgentKeymapScript(t *testing.T) {
 	agent := string(GuestAgentScript())
 	start := strings.Index(agent, "apply_hidutil_carrier() {")
 	end := strings.Index(agent, "load_conf() {")
-	if start < 0 || end <= start || !strings.Contains(agent, `"agent_version\":12,\"keymap_active\":$keymap_active`) {
+	if start < 0 || end <= start || !strings.Contains(agent, `"agent_version\":13,\"keymap_active\":$keymap_active`) {
 		t.Fatal("missing guest keymap script or version 10 status")
 	}
 	for _, input := range []string{"(null)", "(\n)", "({ HIDKeyboardModifierMappingSrc = 30064771184; HIDKeyboardModifierMappingDst = 30064771299; })"} {

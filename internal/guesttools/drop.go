@@ -347,7 +347,7 @@ func (s *Server) RevokeDropShare(vmKey, dropID string) {
 	}
 }
 
-func (s *Server) SetDropPasteHandler(fn func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64) error) {
+func (s *Server) SetDropPasteHandler(fn func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64, activateClick bool) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onDropPaste = fn
@@ -408,7 +408,8 @@ func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DropID string `json:"drop_id"`
+		DropID        string `json:"drop_id"`
+		ActivateClick bool   `json:"activate_click,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -445,12 +446,12 @@ func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	if err := fn(r.Context(), snap.key, snap.name, ev.DropID, ev.DisplayIndex, ev.NormX, ev.NormY); err != nil {
+	if err := fn(r.Context(), snap.key, snap.name, ev.DropID, ev.DisplayIndex, ev.NormX, ev.NormY, req.ActivateClick); err != nil {
 		http.Error(w, "drop paste failed", http.StatusInternalServerError)
 		return
 	}
 	if settle <= 0 {
-		settle = 280 * time.Millisecond
+		settle = 500 * time.Millisecond
 	}
 	timer := time.NewTimer(settle)
 	defer timer.Stop()

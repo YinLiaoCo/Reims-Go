@@ -228,16 +228,37 @@ func clampAbsCoord(norm float64) int {
 
 // ClickAndPaste clicks at normalized absolute coordinates and presses Command+V.
 func ClickAndPaste(ctx context.Context, q Executor, normX, normY float64, clickHold, focusWait, keyHold time.Duration) error {
-	send := func(events ...map[string]any) error {
-		return q.Execute("input-send-event", map[string]any{"events": events})
-	}
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, false, 0, clickHold, focusWait, keyHold)
+}
+
+// ClickAndPasteWithActivate optionally activates the window before clicking the paste target.
+func ClickAndPasteWithActivate(ctx context.Context, q Executor, normX, normY float64, activateClick bool, activateGap, clickHold, focusWait, keyHold time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := send(absEvent("x", clampAbsCoord(normX)), absEvent("y", clampAbsCoord(normY))); err != nil {
+	if err := q.Execute("input-send-event", map[string]any{"events": []map[string]any{
+		absEvent("x", clampAbsCoord(normX)), absEvent("y", clampAbsCoord(normY)),
+	}}); err != nil {
 		return err
 	}
 	sleep(ctx, 15*time.Millisecond)
+	if activateClick {
+		if err := leftClick(ctx, q, clickHold); err != nil {
+			return err
+		}
+		sleep(ctx, activateGap)
+	}
+	if err := leftClick(ctx, q, clickHold); err != nil {
+		return err
+	}
+	sleep(ctx, focusWait)
+	return PressCombo(ctx, q, keyHold, "v", "meta_l")
+}
+
+func leftClick(ctx context.Context, q Executor, clickHold time.Duration) error {
+	send := func(events ...map[string]any) error {
+		return q.Execute("input-send-event", map[string]any{"events": events})
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -258,18 +279,17 @@ func ClickAndPaste(ctx context.Context, q Executor, normX, normY float64, clickH
 		return err
 	}
 	btnDown = false
-	sleep(ctx, focusWait)
-	return PressCombo(ctx, q, keyHold, "v", "meta_l")
+	return nil
 }
 
 // SendAbsoluteClickAndPaste clicks and pastes through the VM's QMP socket.
-func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64) error {
+func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool) error {
 	q, err := Dial(ctx, "unix", SocketPath(vmDir))
 	if err != nil {
 		return err
 	}
 	defer q.Close()
-	return ClickAndPaste(ctx, q, normX, normY, 25*time.Millisecond, 120*time.Millisecond, 25*time.Millisecond)
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, 120*time.Millisecond, 25*time.Millisecond)
 }
 
 // TypeIntoVM types text into a running VM through its QMP socket and returns

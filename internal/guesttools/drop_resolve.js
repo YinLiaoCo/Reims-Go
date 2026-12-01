@@ -3,6 +3,12 @@ ObjC.import('CoreGraphics')
 ObjC.import('Foundation')
 
 const none = 'none\t\t\t0'
+const browserBundles = new Set([
+    'com.google.Chrome', 'com.google.Chrome.canary', 'org.chromium.Chromium',
+    'com.apple.Safari', 'com.apple.SafariTechnologyPreview', 'com.microsoft.edgemac',
+    'org.mozilla.firefox', 'company.thebrowser.Browser', 'com.brave.Browser',
+    'com.operasoftware.Opera', 'com.vivaldi.Vivaldi'
+])
 
 function contains(r, x, y) {
     return x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height
@@ -25,12 +31,13 @@ function hit(args) {
     const y = frame.Y + ny * (frame.Height - 1)
     const options = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements
     const rawList = $.CGWindowListCopyWindowInfo(options, 0)
-    const windows = rawList ? (ObjC.deepUnwrap(ObjC.castRefToObject(rawList)) || []) : []
-    const top = windows.find(w => w && w.kCGWindowBounds &&
+    const allWindows = rawList ? (ObjC.deepUnwrap(ObjC.castRefToObject(rawList)) || []) : []
+    const windows = allWindows.filter(w => w && w.kCGWindowBounds &&
         w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0.01 &&
         w.kCGWindowOwnerName !== 'Window Server' && w.kCGWindowBounds.Width > 1 &&
-        w.kCGWindowBounds.Height > 1 && contains(w.kCGWindowBounds, x, y))
-    return {top, desktop: contains(globalRect(screen.visibleFrame, mainH), x, y)}
+        w.kCGWindowBounds.Height > 1)
+    const top = windows.find(w => contains(w.kCGWindowBounds, x, y))
+    return {top, windows, desktop: contains(globalRect(screen.visibleFrame, mainH), x, y)}
 }
 
 function resolve(args) {
@@ -56,24 +63,29 @@ function addStealth(item) {
     return item
 }
 
-function attachPNG(item, path) {
-    if (!/\.(png|jpe?g|webp|gif)$/i.test(path)) return
+function readImagePNG(path) {
+    if (!/\.(png|jpe?g|webp|gif|bmp|heic|tiff?)$/i.test(path)) return null
     try {
         const attrs = $.NSFileManager.defaultManager.attributesOfItemAtPathError(path, null)
-        if (attrs.fileType.js !== $.NSFileTypeRegular.js || Number(attrs.fileSize) > 10 * 1024 * 1024) return
+        if (attrs.fileType.js !== $.NSFileTypeRegular.js || !(Number(attrs.fileSize) <= 32 * 1024 * 1024)) return null
+        if (/\.png$/i.test(path)) {
+            const png = $.NSData.dataWithContentsOfFile(path)
+            return png && !png.isNil() ? png : null
+        }
         const img = $.NSImage.alloc.initWithContentsOfFile(path)
         const rep = $.NSBitmapImageRep.imageRepWithData(img.TIFFRepresentation)
         const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}))
-        if (png && !png.isNil()) item.setDataForType(png, $.NSPasteboardTypePNG)
-    } catch (_) {}
+        return png && !png.isNil() ? png : null
+    } catch (_) { return null }
 }
 
-function requestPaste(url, id) {
+function requestPaste(url, id, activateClick) {
     const rawTok = $.NSProcessInfo.processInfo.environment.objectForKey($('REIMS_TOKEN'))
     const token = rawTok && !rawTok.isNil() ? rawTok.js : ''
     if (!token || /[\r\n\0]/.test(url + token) || !/^[A-Za-z0-9_-]+$/.test(id)) throw Error('Invalid paste request')
+    const body = activateClick ? {drop_id: id, activate_click: true} : {drop_id: id}
     const config = ['url = ' + JSON.stringify(url), 'header = ' + JSON.stringify('Authorization: Bearer ' + token),
-        'header = "Content-Type: application/json"', 'data-raw = ' + JSON.stringify(JSON.stringify({drop_id: id}))].join('\n') + '\n'
+        'header = "Content-Type: application/json"', 'data-raw = ' + JSON.stringify(JSON.stringify(body))].join('\n') + '\n'
     const task = $.NSTask.alloc.init
     const input = $.NSPipe.pipe
     task.launchPath = '/usr/bin/curl'
@@ -89,8 +101,19 @@ function requestPaste(url, id) {
 
 function pasteDrop(args) {
     const [, , , expected, bundleId, mode, url, id, ...paths] = args
-    const {top} = hit(args)
+    const {top, windows} = hit(args)
     if (!top || String(top.kCGWindowNumber || 0) !== expected) return 'cancelled'
+    const ownerApp = top.kCGWindowOwnerPID
+        ? $.NSRunningApplication.runningApplicationWithProcessIdentifier(top.kCGWindowOwnerPID) : null
+    const isTopOfApp = windows.find(w => w.kCGWindowOwnerPID === top.kCGWindowOwnerPID)?.kCGWindowNumber === top.kCGWindowNumber
+    const fm0 = $.NSWorkspace.sharedWorkspace.frontmostApplication
+    const alreadyActive = !!(fm0 && !fm0.isNil() && fm0.processIdentifier === top.kCGWindowOwnerPID)
+    if (ownerApp && !alreadyActive && isTopOfApp) {
+        ownerApp.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.12))
+    }
+    const fm = $.NSWorkspace.sharedWorkspace.frontmostApplication
+    const activateClick = !!(top.kCGWindowOwnerPID && (!fm || fm.isNil() || fm.processIdentifier !== top.kCGWindowOwnerPID))
     const pb = $.NSPasteboard.generalPasteboard
     const savedItems = []
     const items = pb.pasteboardItems
@@ -115,9 +138,11 @@ function pasteDrop(args) {
         const newItems = paths.map(path => {
             const item = $.NSPasteboardItem.alloc.init
             if (mode === 'files') {
-                if (!item.setStringForType($.NSURL.fileURLWithPath(path).absoluteString, $.NSPasteboardTypeFileURL))
+                const png = paths.length === 1 && bundleId !== 'com.apple.finder' ? readImagePNG(path) : null
+                if ((!png || !browserBundles.has(bundleId)) &&
+                    !item.setStringForType($.NSURL.fileURLWithPath(path).absoluteString, $.NSPasteboardTypeFileURL))
                     throw Error('Cannot stage file')
-                if (paths.length === 1 && bundleId !== 'com.apple.finder') attachPNG(item, path)
+                if (png && !item.setDataForType(png, $.NSPasteboardTypePNG)) throw Error('Cannot stage PNG')
             } else if (mode === 'text') {
                 const value = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)
                 if (!value || value.isNil() || !item.setStringForType(value, $.NSPasteboardTypeString))
@@ -126,7 +151,7 @@ function pasteDrop(args) {
             return addStealth(item)
         })
         if (!pb.writeObjects($(newItems))) throw Error('Cannot stage clipboard')
-        requestPaste(url, id)
+        requestPaste(url, id, activateClick)
         return 'pasted'
     } finally {
         pb.clearContents
