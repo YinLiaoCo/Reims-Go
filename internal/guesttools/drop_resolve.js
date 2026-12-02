@@ -169,12 +169,17 @@ function pasteDrop(args) {
     const isTopOfApp = windows.find(w => w.kCGWindowOwnerPID === top.kCGWindowOwnerPID)?.kCGWindowNumber === top.kCGWindowNumber
     const fm0 = $.NSWorkspace.sharedWorkspace.frontmostApplication
     const alreadyActive = !!(fm0 && !fm0.isNil() && fm0.processIdentifier === top.kCGWindowOwnerPID)
-    if (ownerApp && !alreadyActive && isTopOfApp) {
-        ownerApp.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)
-        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.12))
+    if (ownerApp && isTopOfApp) {
+        if (bundleId === 'com.apple.finder' && ownerApp.bundleURL && !ownerApp.bundleURL.isNil()) {
+            $.NSWorkspace.sharedWorkspace.openURL(ownerApp.bundleURL)
+            $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.15))
+        } else if (!alreadyActive) {
+            ownerApp.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)
+            $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.12))
+        }
     }
     const fm = $.NSWorkspace.sharedWorkspace.frontmostApplication
-    const activateClick = !!(top.kCGWindowOwnerPID && (!fm || fm.isNil() || fm.processIdentifier !== top.kCGWindowOwnerPID))
+    const activateClick = !!(top.kCGWindowOwnerPID && (!isTopOfApp || !fm || fm.isNil() || fm.processIdentifier !== top.kCGWindowOwnerPID))
     const pb = $.NSPasteboard.generalPasteboard
     const savedItems = []
     const items = pb.pasteboardItems

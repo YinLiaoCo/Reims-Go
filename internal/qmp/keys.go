@@ -292,7 +292,7 @@ func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY f
 		return err
 	}
 	defer q.Close()
-	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, 120*time.Millisecond, 25*time.Millisecond, commandKey)
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, 220*time.Millisecond, 25*time.Millisecond, commandKey)
 }
 
 // TypeIntoVM types text into a running VM through its QMP socket and returns
