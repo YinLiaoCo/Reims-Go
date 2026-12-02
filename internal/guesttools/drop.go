@@ -347,7 +347,7 @@ func (s *Server) RevokeDropShare(vmKey, dropID string) {
 	}
 }
 
-func (s *Server) SetDropPasteHandler(fn func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string) error) {
+func (s *Server) SetDropPasteHandler(fn func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onDropPaste = fn
@@ -411,10 +411,12 @@ func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {
 		DropID        string `json:"drop_id"`
 		ActivateClick bool   `json:"activate_click,omitempty"`
 		CommandKey    string `json:"command_key,omitempty"`
+		FocusWaitMS   int    `json:"focus_wait_ms,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.DropID == "" {
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.DropID == "" ||
+		req.FocusWaitMS < 0 || req.FocusWaitMS > 500 {
 		http.Error(w, "invalid paste request", http.StatusBadRequest)
 		return
 	}
@@ -455,7 +457,7 @@ func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	if err := fn(r.Context(), snap.key, snap.name, ev.DropID, ev.DisplayIndex, ev.NormX, ev.NormY, req.ActivateClick, req.CommandKey); err != nil {
+	if err := fn(r.Context(), snap.key, snap.name, ev.DropID, ev.DisplayIndex, ev.NormX, ev.NormY, req.ActivateClick, req.CommandKey, time.Duration(req.FocusWaitMS)*time.Millisecond); err != nil {
 		http.Error(w, "drop paste failed", http.StatusInternalServerError)
 		return
 	}

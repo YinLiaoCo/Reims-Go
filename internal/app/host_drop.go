@@ -208,7 +208,7 @@ func (a *App) currentGuestToolsServer() *guesttools.Server {
 
 var sendDropClickAndPaste = qmp.SendAbsoluteClickAndPaste
 
-func (a *App) handleHostDropPaste(ctx context.Context, vmKey, name, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string) error {
+func (a *App) handleHostDropPaste(ctx context.Context, vmKey, name, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error {
 	if _, running := a.currentVMPID(ctx, name); !running {
 		return fmt.Errorf("%s is not running", name)
 	}
@@ -216,7 +216,7 @@ func (a *App) handleHostDropPaste(ctx context.Context, vmKey, name, dropID strin
 	if err != nil {
 		return err
 	}
-	return sendDropClickAndPaste(ctx, d.Directory, normX, normY, activateClick, commandKey)
+	return sendDropClickAndPaste(ctx, d.Directory, normX, normY, activateClick, commandKey, focusWait)
 }
 
 func (a *App) handleHostDropAck(vmKey, name string, ack guesttools.DropEventAck) {

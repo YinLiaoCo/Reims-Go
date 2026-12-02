@@ -286,13 +286,16 @@ func leftClick(ctx context.Context, q Executor, clickHold time.Duration) error {
 }
 
 // SendAbsoluteClickAndPaste clicks and pastes through the VM's QMP socket.
-func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool, commandKey string) error {
+func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error {
 	q, err := Dial(ctx, "unix", SocketPath(vmDir))
 	if err != nil {
 		return err
 	}
 	defer q.Close()
-	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, 220*time.Millisecond, 25*time.Millisecond, commandKey)
+	if focusWait <= 0 {
+		focusWait = 120 * time.Millisecond
+	}
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, focusWait, 25*time.Millisecond, commandKey)
 }
 
 // TypeIntoVM types text into a running VM through its QMP socket and returns

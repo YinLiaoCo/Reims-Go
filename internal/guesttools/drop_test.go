@@ -183,9 +183,10 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 	s.dropPasteSettle = 5 * time.Millisecond
 	calls := 0
 	wantKey := "meta_l"
-	s.SetDropPasteHandler(func(_ context.Context, k, n, id string, display int, x, y float64, activateClick bool, commandKey string) error {
+	var wantFocusWait time.Duration
+	s.SetDropPasteHandler(func(_ context.Context, k, n, id string, display int, x, y float64, activateClick bool, commandKey string, focusWait time.Duration) error {
 		calls++
-		if k != key || n != cfg.VMName || id != ev.DropID || display != ev.DisplayIndex || x != ev.NormX || y != ev.NormY || !activateClick || commandKey != wantKey {
+		if k != key || n != cfg.VMName || id != ev.DropID || display != ev.DisplayIndex || x != ev.NormX || y != ev.NormY || !activateClick || commandKey != wantKey || focusWait != wantFocusWait {
 			t.Error("unexpected paste arguments")
 		}
 		return nil
@@ -196,8 +197,11 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 		t.Fatal("paste handshake returned before completion")
 	}
 	wantKey = "alt"
-	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"one","activate_click":true,"command_key":"alt"}`), 200)
+	wantFocusWait = 220 * time.Millisecond
+	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"one","activate_click":true,"command_key":"alt","focus_wait_ms":220}`), 200)
 	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"one","command_key":"ret"}`), 400)
+	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"one","focus_wait_ms":-1}`), 400)
+	check(call("POST", path+"/paste", cfg.Token, `{"drop_id":"one","focus_wait_ms":501}`), 400)
 	if calls != 2 {
 		t.Fatalf("got %d paste calls, want 2", calls)
 	}

@@ -68,22 +68,39 @@ prune_drop_cache() {
     fi
 }
 
+post_drop_ack() {
+    curl -fsS -m 10 -H "Authorization: Bearer $REIMS_TOKEN" -H 'Content-Type: application/json' \
+        --data-binary "$1" "$REIMS_HOST_URL/v1/drop-events/ack" >/dev/null
+}
+
 process_drop_event() (
     umask 077
-    text_file="$TMP_DIR/drop_text.$$"
     dirmap="$TMP_DIR/drop_dirmap.$$"
     lock=${DROP_INJECT_LOCK:-$TMP_DIR/drop-injecting}
     held=false
-    trap 'rm -f "$text_file" "$dirmap"; if [ "$held" = true ]; then rm -f "$lock"; fi' 0
+    trap 'rm -f "$dirmap"; if [ "$held" = true ]; then rm -f "$lock"; fi' 0
     trap 'exit 1' HUP INT TERM
-    parsed=$(drop_helper parse-event "$1" "$text_file") || return 1
+    touch "$lock" || return 1
+    held=true
+    fast=$(REIMS_TOKEN="$REIMS_TOKEN" drop_helper run-drop "$1" "${DROP_MOUNT:-}" "$REIMS_HOST_URL/v1/drop-events/paste") || return 1
+    rm -f "$lock" || return 1
+    held=false
     exec 3<<EOF
-$parsed
+$fast
 EOF
     tab=$(printf '\t')
+    IFS= read -r fast_mode <&3 || return 1
+    case "$fast_mode" in
+        done"$tab"*)
+            ack=${fast_mode#done"$tab"}
+            post_drop_ack "$ack"
+            return $? ;;
+        fallback) ;;
+        *) return 1 ;;
+    esac
     IFS="$tab" read -r drop_id kind webdav_drop display_index norm_x norm_y in_image <&3 || return 1
     case "$drop_id" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
-    target=$(drop_helper resolve "$display_index" "$norm_x" "$norm_y" "$in_image") || target=
+    IFS= read -r target <&3 || return 1
     # Split the final field separately so an empty bundle ID survives IFS whitespace folding.
     win_num=${target##*"$tab"}
     IFS="$tab" read -r t_kind label t_meta <<EOF
@@ -92,7 +109,6 @@ EOF
     set --
     error= status=placed
     case "$kind/$t_kind" in
-        text/window) set -- "$text_file" ;;
         files/desktop|files/photos|files/window)
             mount_dir=
             if [ "$webdav_drop" = true ] && [ -n "${DROP_MOUNT:-}" ]; then
@@ -180,8 +196,7 @@ EOF
     if [ -n "$error" ]; then status=failed; if [ "$t_kind" != desktop ]; then set --; fi; fi
     if [ "$status" = cancelled ]; then t_kind=cancelled; label=; fi
     ack=$(drop_helper encode-ack "$drop_id" "$status" "$t_kind" "$label" "$error" "$@") || return 1
-    curl -fsS -m 10 -H "Authorization: Bearer $REIMS_TOKEN" -H 'Content-Type: application/json' \
-        --data-binary "$ack" "$REIMS_HOST_URL/v1/drop-events/ack" >/dev/null
+    post_drop_ack "$ack"
 )
 
 drop_events_loop() {

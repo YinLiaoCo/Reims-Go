@@ -55,21 +55,24 @@ func TestDropAgentRoutes(t *testing.T) {
 set -eu
 [ "$1" = -l ] && [ "$2" = JavaScript ] && [ "$3" = "./drop-resolve.js" ] || exit 1
 shift 3
+echo "$1" >> osascript-calls
 case "$1" in
-    parse-event)
-        printf 'id\t%s\t%s\t0\t0.4\t0.6\ttrue\n' "$MODE" "$DAV"
-        if [ "$MODE" = text ]; then printf '%s' "$URL_TEXT" > "$3"
-        else
-            printf 'file.txt\tfile.txt\n'
-            if [ "$CASE" = desktop ]; then printf 'Folder\tFolder\n'; fi
-        fi ;;
-    resolve)
-        [ "$*" = 'resolve 0 0.4 0.6 true' ]
+    run-drop)
+        [ "$#" = 4 ] && [ "$2" = event ] && [ "$3" = "$PWD/mount" ] &&
+            [ "$4" = http://host/v1/drop-events/paste ] && [ -f "$DROP_INJECT_LOCK" ] &&
+            [ "$REIMS_TOKEN" = fixture-secret ] || exit 1
+        for arg do case "$arg" in *fixture-secret*) exit 1 ;; esac; done
+        case "$CASE" in
+            fast-window|fast-text|fast-photos|fast-cancelled) printf 'done\t%s\n' "$EXPECT"; exit 0 ;;
+        esac
+        printf 'fallback\nid\t%s\t%s\t0\t0.4\t0.6\ttrue\n' "$MODE" "$DAV"
         case "$TARGET" in
             desktop) printf 'desktop\tDesktop\t%s/Desktop\t0\n' "$PWD" ;;
             photos) printf 'photos\tPhotos\tcom.apple.Photos\t31\n' ;;
             window) printf 'window\tNotes\tcom.apple.Notes\t42\n' ;;
-        esac ;;
+        esac
+        printf 'file.txt\tfile.txt\n'
+        if [ "$CASE" = desktop ]; then printf 'Folder\tFolder\n'; fi ;;
     check-mount)
         [ "$#" = 3 ] && [ "$2" = "$PWD/mount" ] && [ "$3" = "$PWD/mount/id" ] || exit 1
         echo check >> mount-checks
@@ -87,8 +90,7 @@ case "$1" in
         for arg do case "$arg" in *fixture-secret*) exit 1 ;; esac; done
         [ "$2 $3 $4 $5 $6 $7 $8 $9" = "0 0.4 0.6 42 com.apple.Notes $MODE http://host/v1/drop-events/paste id" ]
         touch attempted
-        if [ "$MODE" = text ]; then [ "$(cat "${10}")" = "$URL_TEXT" ]
-        elif [ "$CASE" = cache ] || [ "$CASE" = unhealthy-cache ] || [ "$CASE" = legacy ]; then
+        if [ "$CASE" = cache ] || [ "$CASE" = unhealthy-cache ] || [ "$CASE" = legacy ]; then
             [ "${10}" = "$PWD/cache/id/file.txt" ] && [ "$(cat "${10}")" = downloaded ] || exit 1
         else [ "${10}" = "$PWD/mount/id/file.txt" ]; fi
         if [ "$CASE" = closed ]; then echo cancelled
@@ -102,8 +104,10 @@ esac
 		{"photos", "files", "photos", "placed|photos|Photos"},
 		{"window", "files", "window", "pasted|window|Notes"},
 		{"closed", "files", "window", "cancelled|cancelled|"},
-		{"text", "text", "window", "pasted|window|Notes"},
-		{"text-desktop", "text", "desktop", "cancelled|cancelled|"},
+		{"fast-window", "files", "window", "pasted|window|Notes"},
+		{"fast-photos", "files", "photos", "placed|photos|Photos"},
+		{"fast-text", "text", "window", "pasted|window|Notes"},
+		{"fast-cancelled", "text", "desktop", "cancelled|cancelled|"},
 		{"cache", "files", "window", "pasted|window|Notes"},
 		{"remount", "files", "window", "pasted|window|Notes"},
 		{"unhealthy-cache", "files", "window", "pasted|window|Notes"},
@@ -123,7 +127,7 @@ PATH="$PWD:$PATH"
 APP_DIR=. TMP_DIR=. DROP_CACHE="$PWD/cache" DROP_MOUNT="$PWD/mount"
 unset REIMS_TOKEN
 REIMS_TOKEN=fixture-secret REIMS_HOST_URL=http://host
-export DROP_INJECT_LOCK="$PWD/custom-lock" URL_TEXT='https://example.org/?a=1&b=2' DAV=true
+export DROP_INJECT_LOCK="$PWD/custom-lock" DAV=true
 mkdir Desktop
 case "$CASE" in
     cache) ;;
@@ -141,7 +145,7 @@ unmount_shared_folder() {
 urlencode() { printf '%s' "$1"; }
 curl() {
     case "$*" in
-        *'/v1/drop-events/ack') [ "$8" = --data-binary ] && printf '%s' "$9" > ack ;;
+        *'/v1/drop-events/ack') [ ! -e "$DROP_INJECT_LOCK" ] && [ "$8" = --data-binary ] && printf '%s' "$9" > ack ;;
         *) case "$CASE:$*" in
                cache:*'/v1/drop-file?drop_id=id&path=file.txt'|unhealthy-cache:*'/v1/drop-file?drop_id=id&path=file.txt'|legacy:*'/v1/file?path=file.txt') ;;
                *) return 1 ;;
@@ -153,6 +157,9 @@ process_drop_event event
 [ "$(cat ack)" = "$EXPECT" ]
 [ ! -e "$DROP_INJECT_LOCK" ]
 [ ! -e "$TMP_DIR/drop_text.$$" ]
+case "$CASE" in
+    fast-*) [ "$(wc -l < osascript-calls)" -eq 1 ] && [ "$(cat osascript-calls)" = run-drop ]; exit $? ;;
+esac
 if [ "$TARGET" = window ]; then [ -f attempted ]; else [ ! -e attempted ]; fi
 if [ "$TARGET" = window ] && [ "$CASE" != closed ]; then [ -f requested ]; else [ ! -e requested ]; fi
 if [ "$TARGET" = photos ]; then [ -f imported ]; else [ ! -e imported ]; fi

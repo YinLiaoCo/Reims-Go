@@ -41,6 +41,10 @@ function hit(args) {
 }
 
 function resolve(args) {
+    try { return resolveTarget(args) } catch (_) { return none }
+}
+
+function resolveTarget(args) {
     if (args[3] !== 'true') return none
     const {top, desktop} = hit(args)
     if (!top) {
@@ -138,13 +142,14 @@ function resolveCommandKey() {
     return 'meta_l'
 }
 
-function requestPaste(url, id, activateClick, commandKey) {
+function requestPaste(url, id, activateClick, commandKey, focusWaitMs) {
     const rawTok = $.NSProcessInfo.processInfo.environment.objectForKey($('REIMS_TOKEN'))
     const token = rawTok && !rawTok.isNil() ? rawTok.js : ''
     if (!token || /[\r\n\0]/.test(url + token) || !/^[A-Za-z0-9_-]+$/.test(id)) throw Error('Invalid paste request')
     const body = {drop_id: id}
     if (activateClick) body.activate_click = true
     if (commandKey && commandKey !== 'meta_l') body.command_key = commandKey
+    if (focusWaitMs > 0) body.focus_wait_ms = focusWaitMs
     const config = ['url = ' + JSON.stringify(url), 'header = ' + JSON.stringify('Authorization: Bearer ' + token),
         'header = "Content-Type: application/json"', 'data-raw = ' + JSON.stringify(JSON.stringify(body))].join('\n') + '\n'
     const task = $.NSTask.alloc.init
@@ -160,32 +165,35 @@ function requestPaste(url, id, activateClick, commandKey) {
     if (task.terminationStatus !== 0) throw Error('Paste request failed')
 }
 
-function pasteDrop(args) {
-    const [, , , expected, bundleId, mode, url, id, ...paths] = args
-    const {top, windows} = hit(args)
+function pasteCore(hitArgs, expected, bundleId, mode, url, id, items) {
+    const {top, windows} = hit(hitArgs)
     if (!top || String(top.kCGWindowNumber || 0) !== expected) return 'cancelled'
     const ownerApp = top.kCGWindowOwnerPID
         ? $.NSRunningApplication.runningApplicationWithProcessIdentifier(top.kCGWindowOwnerPID) : null
     const isTopOfApp = windows.find(w => w.kCGWindowOwnerPID === top.kCGWindowOwnerPID)?.kCGWindowNumber === top.kCGWindowNumber
     const fm0 = $.NSWorkspace.sharedWorkspace.frontmostApplication
     const alreadyActive = !!(fm0 && !fm0.isNil() && fm0.processIdentifier === top.kCGWindowOwnerPID)
+    let activated = false
     if (ownerApp && isTopOfApp) {
         if (bundleId === 'com.apple.finder' && ownerApp.bundleURL && !ownerApp.bundleURL.isNil()) {
             $.NSWorkspace.sharedWorkspace.openURL(ownerApp.bundleURL)
             $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.15))
+            activated = true
         } else if (!alreadyActive) {
             ownerApp.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)
             $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.12))
+            activated = true
         }
     }
+    if (activated && !(hit(hitArgs).windows || []).some(w => String(w.kCGWindowNumber) === expected)) return 'cancelled'
     const fm = $.NSWorkspace.sharedWorkspace.frontmostApplication
     const activateClick = !!(top.kCGWindowOwnerPID && (!isTopOfApp || !fm || fm.isNil() || fm.processIdentifier !== top.kCGWindowOwnerPID))
     const pb = $.NSPasteboard.generalPasteboard
     const savedItems = []
-    const items = pb.pasteboardItems
-    if (items && !items.isNil()) {
-        for (let i = 0; i < items.count; i++) {
-            const item = items.objectAtIndex(i)
+    const clipboardItems = pb.pasteboardItems
+    if (clipboardItems && !clipboardItems.isNil()) {
+        for (let i = 0; i < clipboardItems.count; i++) {
+            const item = clipboardItems.objectAtIndex(i)
             const pairs = []
             const types = item.types
             for (let j = 0; j < types.count; j++) {
@@ -201,23 +209,23 @@ function pasteDrop(args) {
     }
     try {
         pb.clearContents
-        const newItems = paths.map(path => {
+        const newItems = items.map(path => {
             const item = $.NSPasteboardItem.alloc.init
             if (mode === 'files') {
-                const png = paths.length === 1 && bundleId !== 'com.apple.finder' ? readImagePNG(path) : null
+                const png = items.length === 1 && bundleId !== 'com.apple.finder' ? readImagePNG(path) : null
                 if ((!png || !browserBundles.has(bundleId)) &&
                     !item.setStringForType($.NSURL.fileURLWithPath(path).absoluteString, $.NSPasteboardTypeFileURL))
                     throw Error('Cannot stage file')
                 if (png && !item.setDataForType(png, $.NSPasteboardTypePNG)) throw Error('Cannot stage PNG')
-            } else if (mode === 'text') {
-                const value = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)
+            } else if (mode === 'text' || mode === 'text-raw') {
+                const value = mode === 'text-raw' ? $(path) : $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)
                 if (!value || value.isNil() || !item.setStringForType(value, $.NSPasteboardTypeString))
                     throw Error('Cannot stage text')
             } else throw Error('Invalid paste mode')
             return addStealth(item)
         })
         if (!pb.writeObjects($(newItems))) throw Error('Cannot stage clipboard')
-        requestPaste(url, id, activateClick, resolveCommandKey())
+        requestPaste(url, id, activateClick, resolveCommandKey(), bundleId === 'com.apple.finder' ? 220 : 0)
         return 'pasted'
     } finally {
         pb.clearContents
@@ -232,52 +240,110 @@ function pasteDrop(args) {
     }
 }
 
+function parseEventData(eventFile) {
+    const ev = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(eventFile, $.NSUTF8StringEncoding, null).js)
+    if (!ev || typeof ev.drop_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(ev.drop_id)) throw Error('Invalid drop ID')
+    if (!Number.isInteger(ev.display_index) || ev.display_index < 0 ||
+        ![ev.norm_x, ev.norm_y].every(n => Number.isFinite(n) && n >= 0 && n <= 1) ||
+        [ev.webdav_drop, ev.in_image].some(v => v !== undefined && typeof v !== 'boolean')) throw Error('Invalid drop location')
+    if (ev.kind === undefined) ev.kind = 'files'
+    ev.webdav_drop = ev.webdav_drop === true
+    ev.in_image = ev.in_image === true
+    if (ev.kind === 'text') {
+        if (typeof ev.text !== 'string' || !ev.text.length) throw Error('Invalid drop text')
+    } else {
+        if (ev.kind !== 'files') throw Error('Invalid drop kind')
+        const safePath = n => typeof n === 'string' && !/[\\\n\r\0\t]/.test(n) &&
+            n.split('/').every(segment => segment && segment !== '.' && segment !== '..')
+        if (!Array.isArray(ev.items) || !ev.items.length || !ev.items.every(safePath)) throw Error('Invalid drop item')
+        ev.targets = ev.target_paths === undefined ? ev.items : ev.target_paths
+        if (!Array.isArray(ev.targets) || ev.targets.length !== ev.items.length || !ev.targets.every(safePath))
+            throw Error('Invalid drop target path')
+    }
+    return ev
+}
+
+function eventLines(ev) {
+    const header = [ev.drop_id, ev.kind, ev.webdav_drop, ev.display_index, ev.norm_x, ev.norm_y, ev.in_image].join('\t')
+    return [header].concat(ev.kind === 'files' ? ev.items.map((src, i) => src + '\t' + ev.targets[i]) : [])
+}
+
+function encodeAck(drop_id, status, target_kind, label, error, names) {
+    return JSON.stringify({drop_id, status, target_kind, target_label: label || undefined,
+        error: error || undefined, placed_names: names.length ? names : undefined})
+}
+
+function mountHealthy(paths) {
+    try {
+        return paths.length > 0 && paths.every(p => {
+            const ref = $.NSURL.fileURLWithPath(p).fileReferenceURL
+            return ref && (typeof ref.isNil !== 'function' || !ref.isNil())
+        })
+    } catch (_) { return false }
+}
+
+function importPhotos(paths) {
+    Application('com.apple.Photos').import(paths.map(p => Path(p)), {skipCheckDuplicates: false})
+    return 'ok'
+}
+
+function runDrop(eventFile, mount, url) {
+    const ev = parseEventData(eventFile)
+    const hitArgs = [ev.display_index, ev.norm_x, ev.norm_y, ev.in_image].map(String)
+    const target = resolve(hitArgs)
+    const [kind, label, meta, expected] = target.split('\t')
+    function done(status) {
+        return 'done\t' + encodeAck(ev.drop_id, status, status === 'cancelled' ? 'cancelled' : kind,
+            status === 'cancelled' ? '' : label, '', [])
+    }
+    function perform(mode, paths) {
+        try {
+            if (kind === 'photos') {
+                importPhotos(paths)
+                return done('placed')
+            }
+            return done(pasteCore(hitArgs, expected, meta, mode, url, ev.drop_id, paths))
+        } catch (_) {
+            return 'done\t' + encodeAck(ev.drop_id, 'failed', kind, label,
+                kind === 'photos' ? 'Photos import failed' : 'Paste failed', [])
+        }
+    }
+    if (kind === 'none' || (ev.kind === 'text' && kind !== 'window')) return done('cancelled')
+    if (ev.kind === 'text') return perform('text-raw', [ev.text])
+    if ((kind === 'window' || kind === 'photos') && ev.webdav_drop && mount) {
+        const dir = mount + '/' + ev.drop_id
+        const fm = $.NSFileManager.defaultManager
+        const dirRef = Ref()
+        const paths = ev.items.map(src => dir + '/' + src)
+        if (fm.fileExistsAtPathIsDirectory(dir, dirRef) && dirRef[0] && mountHealthy([mount, dir]) &&
+            paths.every(p => fm.fileExistsAtPath(p))) {
+            return perform('files', paths)
+        }
+    }
+    const [header, ...items] = eventLines(ev)
+    return ['fallback', header, target].concat(items).join('\n')
+}
+
 function run(argv) {
     const [mode, ...args] = argv
-    if (mode === 'resolve') {
-        try { return resolve(args) } catch (e) { return none }
-    }
+    if (mode === 'run-drop') return runDrop(...args)
+    if (mode === 'resolve') return resolve(args)
     if (mode === 'check-mount') {
-        if (!args.length) throw Error('Missing mount path')
-        for (const p of args) {
-            const ref = $.NSURL.fileURLWithPath(p).fileReferenceURL
-            if (!ref || (typeof ref.isNil === 'function' && ref.isNil())) throw Error('Unreachable mount')
-        }
+        if (!mountHealthy(args)) throw Error('Unreachable mount')
         return 'ok'
     }
-    if (mode === 'paste-drop') return pasteDrop(args)
-    if (mode === 'import-photos') {
-        Application('com.apple.Photos').import(args.map(p => Path(p)), {skipCheckDuplicates: false})
-        return 'ok'
+    if (mode === 'paste-drop') {
+        const [, , , expected, bundleId, kind, url, id, ...paths] = args
+        return pasteCore(args.slice(0, 3), expected, bundleId, kind, url, id, paths)
     }
+    if (mode === 'import-photos') return importPhotos(args)
     if (mode === 'parse-event') {
-        const event = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(
-            args[0], $.NSUTF8StringEncoding, null).js)
-        if (!/^[A-Za-z0-9_-]+$/.test(event.drop_id) || typeof event.drop_id !== 'string')
-            throw Error('Invalid drop ID')
-        const kind = event.kind || 'files'
-        const header = [event.drop_id, kind, event.webdav_drop === true, Number(event.display_index),
-            Number(event.norm_x), Number(event.norm_y), event.in_image === true].join('\t')
-        if (kind === 'text') {
-            if (typeof event.text !== 'string' || !event.text.length || !args[1] ||
-                !$.NSString.stringWithString(event.text).writeToFileAtomicallyEncodingError(args[1], true, $.NSUTF8StringEncoding, null))
-                throw Error('Invalid drop text')
-            return header
-        }
-        if (kind !== 'files') throw Error('Invalid drop kind')
-        const safePath = n =>
-            typeof n === 'string' && !/[\\\n\r\0\t]/.test(n) &&
-            n.split('/').every(segment => segment && segment !== '.' && segment !== '..')
-        if (!Array.isArray(event.items) || !event.items.every(safePath))
-            throw Error('Invalid drop item')
-        const targets = event.target_paths === undefined ? event.items : event.target_paths
-        if (!Array.isArray(targets) || targets.length !== event.items.length || !targets.every(safePath)) throw Error('Invalid drop target path')
-        return [header].concat(event.items.map((src, i) => src + '\t' + targets[i])).join('\n')
+        const ev = parseEventData(args[0])
+        if (ev.kind === 'text' && (!args[1] ||
+            !$.NSString.stringWithString(ev.text).writeToFileAtomicallyEncodingError(args[1], true, $.NSUTF8StringEncoding, null)))
+            throw Error('Invalid drop text')
+        return eventLines(ev).join('\n')
     }
-    if (mode === 'encode-ack') {
-        const [drop_id, status, target_kind, label, error, ...names] = args
-        return JSON.stringify({drop_id, status, target_kind, target_label: label || undefined,
-            error: error || undefined, placed_names: names.length ? names : undefined})
-    }
+    if (mode === 'encode-ack') return encodeAck(...args.slice(0, 5), args.slice(5))
     throw Error('Unknown drop command')
 }
