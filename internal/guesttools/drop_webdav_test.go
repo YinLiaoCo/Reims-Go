@@ -23,8 +23,44 @@ func TestDropWebDAV(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []DropShareEntry{{"alias.txt", host, false}, {"folder", dir, true}}
+	rootTime := func() time.Time {
+		t.Helper()
+		info, err := f.Stat(t.Context(), "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime().Truncate(time.Second)
+	}
+	last := rootTime()
+	checkAdvance := func() {
+		t.Helper()
+		next := rootTime()
+		if !next.After(last) {
+			t.Fatalf("root modtime %v did not advance past %v", next, last)
+		}
+		last = next
+	}
 	if !f.store.register("drop", entries) {
 		t.Fatal("registration failed")
+	}
+	checkAdvance()
+	root, err := f.OpenFile(t.Context(), ".", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	children, err := root.Readdir(-1)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("root children %v, err %v", children, err)
+	}
+	child, err := f.OpenFile(t.Context(), "/drop", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	info, err := child.Stat()
+	if err != nil || children[0].Name() != "drop" || !children[0].ModTime().Equal(info.ModTime()) {
+		t.Fatalf("listed child %v, opened child %v, err %v", children[0], info, err)
 	}
 	const prefix = "/dav-drop/mac"
 	h := &webdav.Handler{Prefix: prefix, FileSystem: f, LockSystem: webdav.NewMemLS()}
@@ -95,10 +131,13 @@ func TestDropWebDAV(t *testing.T) {
 	if w := direct("drop", "alias.txt"); w.Code != 404 {
 		t.Errorf("maximum lifetime: %d", w.Code)
 	}
+	checkAdvance()
 	if !f.store.register("drop", entries) {
 		t.Fatal("re-registration failed")
 	}
+	checkAdvance()
 	f.store.revoke("drop")
+	checkAdvance()
 	if w := direct("drop", "alias.txt"); w.Code != 404 {
 		t.Errorf("revoked drop: %d", w.Code)
 	}

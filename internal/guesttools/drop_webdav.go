@@ -43,14 +43,21 @@ type dropShareRecord struct {
 }
 
 type dropShareStore struct {
-	mu        sync.RWMutex
-	now       func() time.Time
-	startedAt time.Time
-	records   map[string]*dropShareRecord
+	mu      sync.RWMutex
+	now     func() time.Time
+	modTime time.Time
+	records map[string]*dropShareRecord
 }
 
 func newDropShareStore() *dropShareStore {
-	return &dropShareStore{now: time.Now, startedAt: time.Now(), records: make(map[string]*dropShareRecord)}
+	return &dropShareStore{now: time.Now, modTime: time.Now(), records: make(map[string]*dropShareRecord)}
+}
+
+func (s *dropShareStore) touchRootLocked(now time.Time) {
+	if next := s.modTime.Truncate(time.Second).Add(time.Second); now.Before(next) {
+		now = next
+	}
+	s.modTime = now
 }
 
 func (s *dropShareStore) register(id string, entries []DropShareEntry) bool {
@@ -86,15 +93,20 @@ func (s *dropShareStore) register(id string, entries []DropShareEntry) bool {
 	}
 	rec.createdAt, rec.expiresAt = now, now.Add(DropWebDAVTTL)
 	s.records[id] = rec
+	s.touchRootLocked(now)
 	return true
 }
 
 // prune runs with the store locked.
 func (s *dropShareStore) prune(now time.Time) {
+	count := len(s.records)
 	for id, rec := range s.records {
 		if !now.Before(rec.expiresAt) {
 			delete(s.records, id)
 		}
+	}
+	if len(s.records) != count {
+		s.touchRootLocked(now)
 	}
 }
 
@@ -103,8 +115,12 @@ func (s *dropShareStore) touch(id string) *dropShareRecord {
 	defer s.mu.Unlock()
 	now := s.now()
 	rec := s.records[id]
-	if rec == nil || !now.Before(rec.expiresAt) {
+	if rec == nil {
+		return nil
+	}
+	if !now.Before(rec.expiresAt) {
 		delete(s.records, id)
+		s.touchRootLocked(now)
 		return nil
 	}
 	rec.expiresAt = now.Add(DropWebDAVTTL)
@@ -115,28 +131,34 @@ func (s *dropShareStore) touch(id string) *dropShareRecord {
 	return &snapshot
 }
 
-func (s *dropShareStore) activeIDs() []string {
+func (s *dropShareStore) rootSnapshot() (time.Time, []virtualFileInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prune(s.now())
-	ids := make([]string, 0, len(s.records))
-	for id := range s.records {
-		ids = append(ids, id)
+	entries := make([]virtualFileInfo, 0, len(s.records))
+	for id, rec := range s.records {
+		entries = append(entries, virtualFileInfo{name: id, when: rec.createdAt})
 	}
-	sort.Strings(ids)
-	return ids
+	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	return s.modTime, entries
 }
 
 func (s *dropShareStore) revoke(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.records, id)
+	if _, ok := s.records[id]; ok {
+		delete(s.records, id)
+		s.touchRootLocked(s.now())
+	}
 }
 
 func (s *dropShareStore) clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	clear(s.records)
+	if len(s.records) > 0 {
+		clear(s.records)
+		s.touchRootLocked(s.now())
+	}
 }
 
 type dropWebDAVFS struct{ store *dropShareStore }
@@ -227,9 +249,10 @@ func (f *dropWebDAVFS) OpenFile(_ context.Context, name string, flag int, _ os.F
 		return nil, err
 	}
 	if rel == "." {
-		d := &virtualDAVDir{info: virtualFileInfo{name: ".", when: f.store.startedAt}}
-		for _, id := range f.store.activeIDs() {
-			d.entries = append(d.entries, virtualFileInfo{name: id, when: f.store.startedAt})
+		when, entries := f.store.rootSnapshot()
+		d := &virtualDAVDir{info: virtualFileInfo{name: ".", when: when}}
+		for _, entry := range entries {
+			d.entries = append(d.entries, entry)
 		}
 		return d, nil
 	}

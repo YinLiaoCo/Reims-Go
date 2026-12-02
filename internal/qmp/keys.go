@@ -228,11 +228,11 @@ func clampAbsCoord(norm float64) int {
 
 // ClickAndPaste clicks at normalized absolute coordinates and presses Command+V.
 func ClickAndPaste(ctx context.Context, q Executor, normX, normY float64, clickHold, focusWait, keyHold time.Duration) error {
-	return ClickAndPasteWithActivate(ctx, q, normX, normY, false, 0, clickHold, focusWait, keyHold)
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, false, 0, clickHold, focusWait, keyHold, "")
 }
 
 // ClickAndPasteWithActivate optionally activates the window before clicking the paste target.
-func ClickAndPasteWithActivate(ctx context.Context, q Executor, normX, normY float64, activateClick bool, activateGap, clickHold, focusWait, keyHold time.Duration) error {
+func ClickAndPasteWithActivate(ctx context.Context, q Executor, normX, normY float64, activateClick bool, activateGap, clickHold, focusWait, keyHold time.Duration, commandKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -252,7 +252,10 @@ func ClickAndPasteWithActivate(ctx context.Context, q Executor, normX, normY flo
 		return err
 	}
 	sleep(ctx, focusWait)
-	return PressCombo(ctx, q, keyHold, "v", "meta_l")
+	if commandKey == "" {
+		commandKey = "meta_l"
+	}
+	return PressCombo(ctx, q, keyHold, "v", commandKey)
 }
 
 func leftClick(ctx context.Context, q Executor, clickHold time.Duration) error {
@@ -283,13 +286,13 @@ func leftClick(ctx context.Context, q Executor, clickHold time.Duration) error {
 }
 
 // SendAbsoluteClickAndPaste clicks and pastes through the VM's QMP socket.
-func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool) error {
+func SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, normX, normY float64, activateClick bool, commandKey string) error {
 	q, err := Dial(ctx, "unix", SocketPath(vmDir))
 	if err != nil {
 		return err
 	}
 	defer q.Close()
-	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, 120*time.Millisecond, 25*time.Millisecond)
+	return ClickAndPasteWithActivate(ctx, q, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, 120*time.Millisecond, 25*time.Millisecond, commandKey)
 }
 
 // TypeIntoVM types text into a running VM through its QMP socket and returns

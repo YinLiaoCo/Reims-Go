@@ -70,6 +70,14 @@ case "$1" in
             photos) printf 'photos\tPhotos\tcom.apple.Photos\t31\n' ;;
             window) printf 'window\tNotes\tcom.apple.Notes\t42\n' ;;
         esac ;;
+    check-mount)
+        [ "$#" = 3 ] && [ "$2" = "$PWD/mount" ] && [ "$3" = "$PWD/mount/id" ] || exit 1
+        echo check >> mount-checks
+        case "$CASE" in
+            remount) [ -f remounted ] || exit 1 ;;
+            unhealthy-cache) exit 1 ;;
+        esac
+        echo ok ;;
     import-photos)
         [ "$#" = 2 ] && [ "$2" = "$PWD/mount/id/file.txt" ] || exit 1
         touch imported
@@ -80,7 +88,7 @@ case "$1" in
         [ "$2 $3 $4 $5 $6 $7 $8 $9" = "0 0.4 0.6 42 com.apple.Notes $MODE http://host/v1/drop-events/paste id" ]
         touch attempted
         if [ "$MODE" = text ]; then [ "$(cat "${10}")" = "$URL_TEXT" ]
-        elif [ "$CASE" = cache ] || [ "$CASE" = legacy ]; then
+        elif [ "$CASE" = cache ] || [ "$CASE" = unhealthy-cache ] || [ "$CASE" = legacy ]; then
             [ "${10}" = "$PWD/cache/id/file.txt" ] && [ "$(cat "${10}")" = downloaded ] || exit 1
         else [ "${10}" = "$PWD/mount/id/file.txt" ]; fi
         if [ "$CASE" = closed ]; then echo cancelled
@@ -97,6 +105,8 @@ esac
 		{"text", "text", "window", "pasted|window|Notes"},
 		{"text-desktop", "text", "desktop", "cancelled|cancelled|"},
 		{"cache", "files", "window", "pasted|window|Notes"},
+		{"remount", "files", "window", "pasted|window|Notes"},
+		{"unhealthy-cache", "files", "window", "pasted|window|Notes"},
 		{"legacy", "files", "window", "pasted|window|Notes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,13 +130,20 @@ case "$CASE" in
     legacy) DAV=false ;;
     *) mkdir -p mount/id/Folder; echo file > mount/id/file.txt; echo nested > mount/id/Folder/child ;;
 esac
-ensure_drop_webdav_mount() { touch mount-checked; }
+ensure_drop_webdav_mount() {
+    touch mount-checked
+    if [ -f unmounted ]; then touch remounted; fi
+}
+unmount_shared_folder() {
+    [ "$1" = "$DROP_MOUNT" ] || return 1
+    touch unmounted
+}
 urlencode() { printf '%s' "$1"; }
 curl() {
     case "$*" in
         *'/v1/drop-events/ack') [ "$8" = --data-binary ] && printf '%s' "$9" > ack ;;
         *) case "$CASE:$*" in
-               cache:*'/v1/drop-file?drop_id=id&path=file.txt'|legacy:*'/v1/file?path=file.txt') ;;
+               cache:*'/v1/drop-file?drop_id=id&path=file.txt'|unhealthy-cache:*'/v1/drop-file?drop_id=id&path=file.txt'|legacy:*'/v1/file?path=file.txt') ;;
                *) return 1 ;;
            esac
            [ "$6" = -o ] && echo downloaded > "$7" ;;
@@ -140,6 +157,10 @@ if [ "$TARGET" = window ]; then [ -f attempted ]; else [ ! -e attempted ]; fi
 if [ "$TARGET" = window ] && [ "$CASE" != closed ]; then [ -f requested ]; else [ ! -e requested ]; fi
 if [ "$TARGET" = photos ]; then [ -f imported ]; else [ ! -e imported ]; fi
 if [ "$MODE" = files ] && [ "$DAV" = true ]; then [ -f mount-checked ]; fi
+if [ "$CASE" = remount ] || [ "$CASE" = unhealthy-cache ]; then
+    [ -f unmounted ] && [ -f remounted ] || exit 1
+    [ "$(wc -l < mount-checks)" -eq 2 ]
+fi
 if [ "$CASE" = desktop ]; then
     [ "$(cat Desktop/file.txt)" = file ]
     [ "$(cat Desktop/Folder/child)" = nested ]

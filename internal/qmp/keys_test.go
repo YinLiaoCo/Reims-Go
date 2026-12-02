@@ -166,10 +166,23 @@ func TestClickAndPaste(t *testing.T) {
 			t.Fatalf("got %v, want %v", r.batches, want)
 		}
 	})
+	t.Run("alt", func(t *testing.T) {
+		r := &clickRecorder{}
+		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, false, 0, 0, 0, 0, "alt"); err != nil {
+			t.Fatal(err)
+		}
+		wantAlt := append(want[:3:3], [][]map[string]any{
+			{keyEvent("alt", true)}, {keyEvent("v", true)},
+			{keyEvent("v", false)}, {keyEvent("alt", false)},
+		}...)
+		if !reflect.DeepEqual(r.batches, wantAlt) {
+			t.Fatalf("got %v, want %v", r.batches, wantAlt)
+		}
+	})
 	t.Run("activate then click and paste", func(t *testing.T) {
 		const gap = 20 * time.Millisecond
 		r := &clickRecorder{}
-		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, true, gap, 0, 0, 0); err != nil {
+		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, true, gap, 0, 0, 0, ""); err != nil {
 			t.Fatal(err)
 		}
 		wantActive := append(want[:3:3], want[1:]...)

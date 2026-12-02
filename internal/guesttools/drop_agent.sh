@@ -95,9 +95,17 @@ EOF
         text/window) set -- "$text_file" ;;
         files/desktop|files/photos|files/window)
             mount_dir=
-            if [ "$webdav_drop" = true ]; then
-                if command -v ensure_drop_webdav_mount >/dev/null 2>&1; then ensure_drop_webdav_mount || :; fi
-                if [ -n "${DROP_MOUNT:-}" ] && [ -d "$DROP_MOUNT/$drop_id" ]; then mount_dir="$DROP_MOUNT/$drop_id"; fi
+            if [ "$webdav_drop" = true ] && [ -n "${DROP_MOUNT:-}" ]; then
+                for attempt in first retry; do
+                    if command -v ensure_drop_webdav_mount >/dev/null 2>&1; then ensure_drop_webdav_mount || :; fi
+                    if [ -d "$DROP_MOUNT/$drop_id" ] && { [ "$t_kind" = desktop ] ||
+                        drop_helper check-mount "$DROP_MOUNT" "$DROP_MOUNT/$drop_id" >/dev/null 2>&1; }; then
+                        mount_dir="$DROP_MOUNT/$drop_id"
+                        break
+                    fi
+                    [ "$attempt" = first ] && command -v unmount_shared_folder >/dev/null 2>&1 &&
+                        unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || break
+                done
             fi
             if [ -z "$mount_dir" ]; then
                 DROP_CACHE=${DROP_CACHE:-$TMP_DIR/drop-cache}

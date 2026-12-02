@@ -79,11 +79,72 @@ function readImagePNG(path) {
     } catch (_) { return null }
 }
 
-function requestPaste(url, id, activateClick) {
+function resolveCommandKey() {
+    const modifiers = [
+        [0x7000000E3, 'meta_l'], [0x7000000E7, 'meta_r'], [0x7000000E2, 'alt'],
+        [0x7000000E6, 'alt_r'], [0x7000000E0, 'ctrl'], [0x7000000E4, 'ctrl_r'],
+        [0x700000039, 'caps_lock'], [0x7000000E1, 'shift'], [0x7000000E5, 'shift_r'],
+    ]
+    const map = new Map(modifiers.map(([usage]) => [usage, usage]))
+    function normUsage(v) {
+        if (typeof v !== 'number' && !(typeof v === 'string' && /^(?:0x[\da-f]+|\d+)$/i.test(v))) return NaN
+        const n = Number(v)
+        if (!Number.isSafeInteger(n)) return NaN
+        return n >= 0 && n < 0x10000 ? n + 0x700000000 : n
+    }
+    function apply(src, dst) {
+        src = normUsage(src)
+        dst = normUsage(dst)
+        if (map.has(src) && Number.isFinite(dst)) map.set(src, dst)
+    }
+    function preference(key) {
+        try {
+            const value = $.CFPreferencesCopyValue($(key), $.kCFPreferencesAnyApplication,
+                $.kCFPreferencesCurrentUser, $.kCFPreferencesCurrentHost)
+            const entries = value ? ObjC.deepUnwrap(ObjC.castRefToObject(value)) : null
+            if (Array.isArray(entries)) return entries
+        } catch (_) {}
+        return []
+    }
+    let entries = preference('com.apple.keyboard.modifiermapping.1575-1-0')
+    if (!entries.length) entries = preference('com.apple.keyboard.modifiermapping.0-0-0')
+    for (const entry of entries) {
+        if (entry) apply(entry.HIDKeyboardModifierMappingSrc, entry.HIDKeyboardModifierMappingDst)
+    }
+    try {
+        const task = $.NSTask.alloc.init
+        const pipe = $.NSPipe.pipe
+        task.launchPath = '/usr/bin/hidutil'
+        task.arguments = $(['property', '--get', 'UserKeyMapping'])
+        task.standardOutput = pipe
+        task.standardError = $.NSFileHandle.fileHandleWithNullDevice
+        task.launch
+        const data = pipe.fileHandleForReading.readDataToEndOfFile
+        task.waitUntilExit
+        if (task.terminationStatus === 0) {
+            const output = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js
+            for (const block of output.match(/\{[^{}]*\}/g) || []) {
+                const src = /"?HIDKeyboardModifierMappingSrc"?\s*[:=]\s*(0x[\da-f]+|\d+)\b/i.exec(block)
+                const dst = /"?HIDKeyboardModifierMappingDst"?\s*[:=]\s*(0x[\da-f]+|\d+)\b/i.exec(block)
+                if (src && dst) apply(src[1], dst[1])
+            }
+        }
+    } catch (_) {}
+    for (const command of [0x7000000E3, 0x7000000E7]) {
+        for (const [usage, qcode] of modifiers) {
+            if (map.get(usage) === command) return qcode
+        }
+    }
+    return 'meta_l'
+}
+
+function requestPaste(url, id, activateClick, commandKey) {
     const rawTok = $.NSProcessInfo.processInfo.environment.objectForKey($('REIMS_TOKEN'))
     const token = rawTok && !rawTok.isNil() ? rawTok.js : ''
     if (!token || /[\r\n\0]/.test(url + token) || !/^[A-Za-z0-9_-]+$/.test(id)) throw Error('Invalid paste request')
-    const body = activateClick ? {drop_id: id, activate_click: true} : {drop_id: id}
+    const body = {drop_id: id}
+    if (activateClick) body.activate_click = true
+    if (commandKey && commandKey !== 'meta_l') body.command_key = commandKey
     const config = ['url = ' + JSON.stringify(url), 'header = ' + JSON.stringify('Authorization: Bearer ' + token),
         'header = "Content-Type: application/json"', 'data-raw = ' + JSON.stringify(JSON.stringify(body))].join('\n') + '\n'
     const task = $.NSTask.alloc.init
@@ -151,7 +212,7 @@ function pasteDrop(args) {
             return addStealth(item)
         })
         if (!pb.writeObjects($(newItems))) throw Error('Cannot stage clipboard')
-        requestPaste(url, id, activateClick)
+        requestPaste(url, id, activateClick, resolveCommandKey())
         return 'pasted'
     } finally {
         pb.clearContents
@@ -170,6 +231,14 @@ function run(argv) {
     const [mode, ...args] = argv
     if (mode === 'resolve') {
         try { return resolve(args) } catch (e) { return none }
+    }
+    if (mode === 'check-mount') {
+        if (!args.length) throw Error('Missing mount path')
+        for (const p of args) {
+            const ref = $.NSURL.fileURLWithPath(p).fileReferenceURL
+            if (!ref || (typeof ref.isNil === 'function' && ref.isNil())) throw Error('Unreachable mount')
+        }
+        return 'ok'
     }
     if (mode === 'paste-drop') return pasteDrop(args)
     if (mode === 'import-photos') {

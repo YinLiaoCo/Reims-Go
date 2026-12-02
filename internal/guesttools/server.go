@@ -274,7 +274,7 @@ type Server struct {
 	watchCancel      context.CancelFunc
 	clipNotify       chan struct{}
 	dropPasteSettle  time.Duration
-	onDropPaste      func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64, activateClick bool) error
+	onDropPaste      func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string) error
 	onDropAck        func(vmKey, vmName string, ack DropEventAck)
 	onHostDrop       func(vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
 	onHostText       func(vmKey, vmName, text string)
